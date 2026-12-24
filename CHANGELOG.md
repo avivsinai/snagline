@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release.
+
 ## [0.1.6] - 2026-12-12
 ### Changed
 - Refresh the shipped JetStream client dependencies: `nats.go` 1.55.0, `nkeys` 0.4.17, `compress` 1.20.4, and `x/sys` 0.50.0. ([#39](https://github.com/avivsinai/snagline/pull/39))
