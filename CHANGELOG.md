@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
 - `snagline-buzz-projector` publishes every waiting case after a Buzz outage of any length. Before, an outage of about 15 minutes permanently dropped case notifications.
 - One event that a healthy Buzz relay refuses no longer blocks all later cases. The projector now parks it after its retry budget, as documented.
+- `snagline-edge` recovers a backlog of large envelopes. Before, a reconciliation page above 1 MiB failed on each try and stopped the edge from starting.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
 
 ## [0.1.6] - 2026-12-12
