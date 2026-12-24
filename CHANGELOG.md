@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Fixed
+- Retrying a case that the authority already accepted now succeeds. Before, `snagline-case retry`, and an `open` whose first response was lost, reported a rejection for a live case.
+- `snagline-edge` and `snagline-delivery` now reconnect to NATS after an outage of any length. Before, they gave up after 60 attempts (about two minutes) and needed a restart.
+- `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
 
 ## [0.1.6] - 2026-12-12
 ### Changed

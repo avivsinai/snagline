@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/pem"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nkeys"
 )
 
@@ -154,7 +158,57 @@ func TestRunOnceWithTimeoutBoundsStuckWork(t *testing.T) {
 	}
 }
 
+func TestConnectNATSNeverGivesUpReconnecting(t *testing.T) {
+	fixture := httptest.NewTLSServer(nil)
+	defer fixture.Close()
+	broker, err := natsserver.NewServer(&natsserver.Options{
+		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: fixture.TLS.Certificates},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go broker.Start()
+	defer broker.Shutdown()
+	if !broker.ReadyForConnections(5 * time.Second) {
+		t.Fatal("NATS server did not become ready")
+	}
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fixture.Certificate().Raw})
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nc, clearCredentials, err := connectNATS(runtimeConfig{NATSURL: broker.ClientURL(), NATSCredentialsFile: writeTestNATSCredentials(t), NATSCAFile: caPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearCredentials()
+	defer nc.Close()
+	if got := nc.Opts.MaxReconnect; got >= 0 {
+		t.Fatalf("connection closes for good after %d reconnect attempts, want no limit", got)
+	}
+}
+
 func TestLoadNATSCredentialsRequiresPrivateRegularFile(t *testing.T) {
+	path := writeTestNATSCredentials(t)
+	option, wipe, err := loadNATSCredentials(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if option == nil {
+		t.Fatal("missing NATS authentication option")
+	}
+	wipe()
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadNATSCredentials(path); err == nil {
+		t.Fatal("accepted group/world-readable NATS credentials")
+	}
+}
+
+func writeTestNATSCredentials(t *testing.T) string {
+	t.Helper()
 	keyPair, err := nkeys.CreateUser()
 	if err != nil {
 		t.Fatal(err)
@@ -170,18 +224,5 @@ func TestLoadNATSCredentialsRequiresPrivateRegularFile(t *testing.T) {
 	if err := os.WriteFile(path, credentials, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	option, wipe, err := loadNATSCredentials(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if option == nil {
-		t.Fatal("missing NATS authentication option")
-	}
-	wipe()
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := loadNATSCredentials(path); err == nil {
-		t.Fatal("accepted group/world-readable NATS credentials")
-	}
+	return path
 }
