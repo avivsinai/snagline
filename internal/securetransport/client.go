@@ -135,6 +135,7 @@ func ConnectNATS(config NATSConfig) (*NATSConnection, error) {
 		auth,
 		nats.Secure(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}),
 		nats.Timeout(timeout),
+		nats.MaxReconnects(-1),
 	)
 	if err != nil {
 		keyPair.Wipe()

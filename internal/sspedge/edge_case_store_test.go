@@ -109,9 +109,12 @@ func TestMarkCaseAcceptedRemoteRequiresExactPostgresReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPendingState(t, db, pending.CaseID, "accepted_remote", "postgres-primary", 41, sqlTime(now))
-	if err := db.MarkCaseAcceptedRemote(ctx, accepted); err != nil {
-		t.Fatalf("exact accepted_remote replay: %v", err)
+	replay := accepted
+	replay.AcceptedAt = now.Add(time.Minute)
+	if err := db.MarkCaseAcceptedRemote(ctx, replay); err != nil {
+		t.Fatalf("later replay of the accepted_remote receipt: %v", err)
 	}
+	assertPendingState(t, db, pending.CaseID, "accepted_remote", "postgres-primary", 41, sqlTime(now))
 	conflict := accepted
 	conflict.Receipt.Revision++
 	if err := db.MarkCaseAcceptedRemote(ctx, conflict); err == nil {

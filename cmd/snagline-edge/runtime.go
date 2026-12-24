@@ -337,6 +337,9 @@ func runEdgeConsumer(ctx context.Context, pull *sspedge.JetStreamPullConsumer, p
 			// The consumer either NAKs the delivery or enters reconciliation
 			// before this point. Keep retrying without logging broker details.
 			log.Print("snagline-edge: journal delivery retrying")
+			if !waitEdgeRetry(ctx) {
+				return
+			}
 		}
 	}
 }
