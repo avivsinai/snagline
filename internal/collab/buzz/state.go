@@ -2,6 +2,7 @@ package buzz
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -125,12 +126,15 @@ func cloneState(state State) State {
 
 func (s *State) recordFailure(sequence uint64, err error, maxAttempts int) {
 	delivery := s.Records[sequence]
-	delivery.Attempts++
 	delivery.LastError = err.Error()
-	if delivery.Attempts >= maxAttempts {
-		delivery.Status = StatusPoison
-	} else {
-		delivery.Status = StatusRetry
+	delivery.Status = StatusRetry
+	// An unknown outcome is a relay fault, not a fault of this record. Counting
+	// it would park every waiting record during a long Buzz outage.
+	if !errors.Is(err, ErrPublishOutcomeUnknown) {
+		delivery.Attempts++
+		if delivery.Attempts >= maxAttempts {
+			delivery.Status = StatusPoison
+		}
 	}
 	s.Records[sequence] = delivery
 }

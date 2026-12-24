@@ -46,6 +46,7 @@ var (
 	ErrPublishOutcomeUnknown = errors.New("collab buzz: publish outcome unknown")
 	ErrPublishConflict       = errors.New("collab buzz: resolved event conflicts with prepared wire")
 	ErrPreparedExpiredAbsent = errors.New("collab buzz: prepared event expired and is absent")
+	errPublishRefused        = errors.New("collab buzz: relay refused the event")
 	errNIP98Sign             = errors.New("collab buzz: NIP-98 signing failed")
 	errPublishWindowClosed   = errors.New("collab buzz: immutable event publish window closed")
 	errStockResponseTooLarge = errors.New("collab buzz: relay response exceeds size limit")
@@ -65,7 +66,7 @@ type StockRelayConfig struct {
 }
 
 // StockRelayClient implements only RelayClient. Its private HTTP /query use is
-// limited to exact-ID reconciliation after an ambiguous publish outcome. Stock
+// limited to exact-ID reconciliation after an unacknowledged publish. Stock
 // Buzz v0.5.2 returns the raw signed Nostr Event on that bridge; its CLI strips
 // sig only while formatting human-facing reads. This client exposes no inbound
 // scan, subscription, cursor, wake, or backfill surface.
@@ -320,13 +321,18 @@ func (c *StockRelayClient) Publish(ctx context.Context, wire []byte) error {
 		}
 		if err == nil {
 			err = errors.New("collab buzz: relay did not acknowledge the exact event")
+			if !response.Accepted && response.EventID == event.ID {
+				err = errPublishRefused
+			}
 		}
 		return c.reconcilePublish(ctx, event, err)
 	}
-	if status == http.StatusConflict || status >= http.StatusInternalServerError {
-		return c.reconcilePublish(ctx, event, stockStatusError("publish", status))
+	err = stockStatusError("publish", status)
+	if status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+		err = fmt.Errorf("%w: %w", errPublishRefused, err)
 	}
-	return stockStatusError("publish", status)
+	return c.reconcilePublish(ctx, event, err)
 }
 
 func (c *StockRelayClient) validatePreparedWire(wire []byte) (nostrEvent, error) {
@@ -404,6 +410,11 @@ func (c *StockRelayClient) reconcilePublish(ctx context.Context, prepared nostrE
 	if !found {
 		if errors.Is(publishErr, errPublishWindowClosed) {
 			return ErrPreparedExpiredAbsent
+		}
+		// The relay served the authenticated query, so its refusal is about
+		// this event and not about an outage or lost relay access.
+		if errors.Is(publishErr, errPublishRefused) {
+			return publishErr
 		}
 		if publishErr != nil {
 			return fmt.Errorf("%w: %v", ErrPublishOutcomeUnknown, publishErr)

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Retrying a case that the authority already accepted now succeeds. Before, `snagline-case retry`, and an `open` whose first response was lost, reported a rejection for a live case.
 - `snagline-edge` and `snagline-delivery` now reconnect to NATS after an outage of any length. Before, they gave up after 60 attempts (about two minutes) and needed a restart.
 - `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
+- `snagline-buzz-projector` publishes every waiting case after a Buzz outage of any length. Before, an outage of about 15 minutes permanently dropped case notifications.
+- One event that a healthy Buzz relay refuses no longer blocks all later cases. The projector now parks it after its retry budget, as documented.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
 
 ## [0.1.6] - 2026-12-12
