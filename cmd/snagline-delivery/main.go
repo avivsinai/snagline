@@ -209,6 +209,7 @@ func connectNATS(config runtimeConfig) (*nats.Conn, func(), error) {
 		auth,
 		nats.Secure(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}),
 		nats.Timeout(connectionTimeout),
+		nats.MaxReconnects(-1),
 	)
 	if err != nil {
 		clearCredentials()

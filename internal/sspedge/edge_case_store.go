@@ -190,14 +190,14 @@ func (d *DB) MarkCaseAcceptedRemote(ctx context.Context, accepted edge.AcceptedR
 	}
 	defer tx.Rollback()
 
-	var envelopeID, commitment, state, authorityID, acceptedAtRaw string
+	var envelopeID, commitment, state, authorityID string
 	var authorityRevision int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT envelope_id,commitment,state,COALESCE(authority_id,''),
-		       COALESCE(authority_revision,0),COALESCE(accepted_at,'')
+		       COALESCE(authority_revision,0)
 		FROM ssp_edge_pending_cases
 		WHERE case_id=?`, accepted.CaseID).
-		Scan(&envelopeID, &commitment, &state, &authorityID, &authorityRevision, &acceptedAtRaw)
+		Scan(&envelopeID, &commitment, &state, &authorityID, &authorityRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("sspedge: pending case not found")
 	}
@@ -209,8 +209,7 @@ func (d *DB) MarkCaseAcceptedRemote(ctx context.Context, accepted edge.AcceptedR
 	}
 	if state == "accepted_remote" {
 		if authorityID == accepted.Receipt.AuthorityID &&
-			authorityRevision == accepted.Receipt.Revision &&
-			acceptedAtRaw == sqlTime(accepted.AcceptedAt) {
+			authorityRevision == accepted.Receipt.Revision {
 			return tx.Commit()
 		}
 		return errors.New("sspedge: accepted_remote receipt conflicts with stored evidence")

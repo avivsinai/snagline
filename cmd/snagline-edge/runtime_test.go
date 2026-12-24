@@ -7,11 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
 	"github.com/avivsinai/snagline/internal/deliverystream"
 	"github.com/avivsinai/snagline/internal/sspedge"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func TestParseEdgeRuntimeConfigRequiresExplicitSecureComposition(t *testing.T) {
@@ -116,6 +119,62 @@ func TestEdgeAuthorityReadinessUsesBoundedReadWithoutClaimingCompletion(t *testi
 	if state.LastContiguousSeq != 0 || state.HighWatermark != 0 || state.Mode != sspedge.DeliveryModeActive {
 		t.Fatalf("readiness mutated durable delivery state: %+v", state)
 	}
+}
+
+func TestRunEdgeConsumerWaitsBetweenFailedFetches(t *testing.T) {
+	id := sspedge.EdgeIdentity{TenantID: "tenant-a", EdgeID: "edge-a", Generation: 1}
+	handler, err := sspedge.NewJournalConsumer(openEdgeRuntimeTestDB(t), edgeRuntimeVerifyFunc(nil), id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	carrier := &closedCarrier{}
+	pull, err := sspedge.NewJetStreamPullConsumer(ctx, sspedge.JetStreamPullConfig{
+		JetStream: closedCarrierJetStream{consumer: carrier},
+		Request:   deliverystream.ConsumerRequest{Durable: "edge-a", Destination: deliverystream.DestinationEdge, TenantID: id.TenantID, EdgeID: id.EdgeID, EdgeGeneration: uint64(id.Generation)},
+		Handler:   handler,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		carrier.onFetch = func() {
+			if carrier.fetches == 3 {
+				cancel()
+			}
+		}
+		start := time.Now()
+		runEdgeConsumer(ctx, pull, nil)
+		if elapsed := time.Since(start); elapsed < 2*time.Second {
+			t.Fatalf("%d failed fetches took %s, want a one second wait after each error", carrier.fetches, elapsed)
+		}
+	})
+}
+
+type closedCarrierJetStream struct {
+	jetstream.JetStream
+	consumer jetstream.Consumer
+}
+
+func (js closedCarrierJetStream) CreateOrUpdateConsumer(context.Context, string, jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return js.consumer, nil
+}
+
+func (js closedCarrierJetStream) Consumer(context.Context, string, string) (jetstream.Consumer, error) {
+	return js.consumer, nil
+}
+
+type closedCarrier struct {
+	jetstream.Consumer
+	fetches int
+	onFetch func()
+}
+
+func (c *closedCarrier) Fetch(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
+	c.fetches++
+	c.onFetch()
+	return nil, nats.ErrConnectionClosed
 }
 
 type edgeRuntimeVerifyFunc func(context.Context, sspedge.JournalDelivery) (*sspedge.VerifiedProjection, error)
