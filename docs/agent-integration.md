@@ -52,6 +52,27 @@ stdin and accept no additional arguments. Adapter output contains receipt/status
 never returns the stored confidential case `Summary` or advice `Text`.
 `snagline-front` is the separate trusted delivery path for inert advice text.
 
+Every invocation prints one JSON line on standard output. A failure line has
+`"ok": false`, a fixed `code`, and, once the binding is read, the `case_id`.
+
+| `code` | Exit | Meaning and next step |
+| --- | --- | --- |
+| `case_pending` | 3 | The edge saved the signed case but control did not accept it yet. Run the command in `retry_command`; nothing retries it for you. |
+| `already_pending` | 3 | An earlier `open` is saved and still waits. The new input was not saved. Run the command in `retry_command`. |
+| `case_rejected` | 1 | Control refused the exact signed case; `reason` holds its code. After the cause is fixed, `open` signs a new case under the same case ID. |
+| `already_accepted` | 1 | The authority accepted this case earlier. Do not open it again; use `get` and `advice`. |
+| `case_not_saved` | 1 | The edge could not create or save the case. |
+| `not_found` | 1 | The edge has no case for this binding. |
+| `edge_unavailable` | 1 | The edge gave no usable answer, so the result of an `open` is unknown. Run `retry`: `not_found` means that nothing was saved. |
+| `edge_state_invalid` | 1 | The edge could not read its saved case. |
+| `invalid_input`, `invalid_request`, `invalid_session_binding` | 1 | Fix the input or the deployment binding. |
+| `invalid_arguments` | 2 | Give exactly one mode. |
+
+A `case_rejected` reason is `rejected`, `forbidden`, `gone` (expired, or the
+registry is halted), `unprocessable` (for example a stale registry binding), or
+`conflict`. `conflict` means that the authority already holds this case ID with
+other content, so another `open` cannot succeed.
+
 ## The edge local API
 
 The edge serves HTTP over a Unix socket at a **per-edge, deployment-configured
@@ -99,7 +120,7 @@ and the PostgreSQL authority remain separate boundaries behind it.
 ```
 
 **`public_summary` is required.**  It must contain 1–1024 UTF-8 code points; a
-request that omits it is rejected with `422`.  `summary` is separately required
+request that omits it is refused with `422` and `case_not_saved`.  `summary` is separately required
 at 1–4096 code points.
 
 The two summaries are not interchangeable, and the distinction is the one thing
@@ -112,11 +133,14 @@ in this body worth getting right:
 Leaking confidential context by writing it into `public_summary` is not
 something Snagline can catch for you.
 
-A successful open returns `202 Accepted` with a case submission.  Rejection
-returns `422` with `{"ok": false, "code": "case_rejected"}`; a malformed body
-returns `400` with `{"ok": false, "code": "invalid_request"}`.  Error codes are
-deliberately generic — they do not tell you which field was wrong, so validate
-locally before submitting.
+A successful open returns `202 Accepted` with a case submission.  A failure
+returns `{"ok": false, "code": "..."}` with the codes in the table above:
+`503` for `case_pending`, `409` for `already_pending` and `already_accepted`,
+and `422` for `case_rejected` (with a `reason`) and `case_not_saved`.  The
+retry and read routes for a case use the same codes, with `404` for
+`not_found`.  A malformed body returns `400` with `invalid_request`.  Error
+codes are deliberately generic — they do not tell you which field was wrong, so
+validate locally before submitting.
 
 The `registry` coordinates bind the case to a specific registry generation.
 They are not optional decoration; an open against the wrong generation is

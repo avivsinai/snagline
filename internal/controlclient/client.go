@@ -197,7 +197,14 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, res
 			Code string `json:"code"`
 		}
 		_ = json.NewDecoder(io.LimitReader(reply.Body, 8<<10)).Decode(&failure)
-		return fmt.Errorf("%w: status %d, code %q", ErrRejected, reply.StatusCode, failure.Code)
+		err := fmt.Errorf("%w: status %d, code %q", ErrRejected, reply.StatusCode, failure.Code)
+		switch failure.Code {
+		case "rejected", "forbidden", "gone", "conflict", "unprocessable":
+			// Only these control codes judge the envelope itself. Any other reply
+			// leaves its fate unknown, so the caller must keep it for a retry.
+			return fmt.Errorf("%w: %w", err, &edge.RejectedError{Reason: failure.Code})
+		}
+		return err
 	}
 	decoder := json.NewDecoder(io.LimitReader(reply.Body, 1<<20))
 	decoder.DisallowUnknownFields()

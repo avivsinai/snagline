@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- `snagline-case` now prints one JSON line with a fixed code for each failure. Before, it exited 1 with no output. When control is unavailable, `open` and `retry` report `case_pending` with the case ID and the retry command, and exit with code 3.
+- A case that control definitely rejects no longer blocks its case ID: a new `open` replaces it. Before, each later `open` failed.
 - Retrying a case that the authority already accepted now succeeds. Before, `snagline-case retry`, and an `open` whose first response was lost, reported a rejection for a live case.
 - `snagline-edge` and `snagline-delivery` now reconnect to NATS after an outage of any length. Before, they gave up after 60 attempts (about two minutes) and needed a restart.
 - `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
