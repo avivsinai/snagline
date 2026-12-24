@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release.
+- `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
 
 ## [0.1.6] - 2026-12-12
 ### Changed
@@ -24,3 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - CI pins setup-python to the 3.12 minor (the ubuntu-26.04 runner image dropped 3.12.8).
 
+
+## [0.1.4] - 2026-10-22
+### Security
+- Go 1.26.10 toolchain and dependency vulnerability bumps (PRs #28, #29, #30).
