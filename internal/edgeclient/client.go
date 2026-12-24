@@ -24,7 +24,18 @@ var (
 	errLocalTransport   = errors.New("edgeclient: local transport failed")
 	errAcceptedResponse = errors.New("edgeclient: accepted response was incomplete")
 	sha256Commitment    = regexp.MustCompile(`\Asha256:[0-9a-f]{64}\z`)
+	fixedCode           = regexp.MustCompile(`\A[a-z_]{1,64}\z`)
 )
+
+// EdgeError is a refusal that the edge explained with a fixed code.
+type EdgeError struct {
+	Status       int
+	Code, Reason string
+}
+
+func (e *EdgeError) Error() string {
+	return fmt.Sprintf("edgeclient: local edge rejected request with status %d, code %q", e.Status, e.Code)
+}
 
 const (
 	maxRequestBodyBytes = 64 << 10
@@ -173,7 +184,11 @@ func (c *Client) do(ctx context.Context, method, path string, input, output any,
 	}
 	defer response.Body.Close()
 	if response.StatusCode != acceptedStatus {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBodyBytes+1))
+		var failure struct{ Code, Reason string }
+		if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBodyBytes)).Decode(&failure); err == nil &&
+			fixedCode.MatchString(failure.Code) && (failure.Reason == "" || fixedCode.MatchString(failure.Reason)) {
+			return &EdgeError{Status: response.StatusCode, Code: failure.Code, Reason: failure.Reason}
+		}
 		return fmt.Errorf("edgeclient: local edge rejected request with status %d", response.StatusCode)
 	}
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))

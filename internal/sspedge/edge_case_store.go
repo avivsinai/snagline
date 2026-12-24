@@ -53,7 +53,8 @@ func validatePendingCase(pending edge.PendingCase) error {
 
 // SavePendingCase durably stores the exact signed SSP wire under authenticated
 // encryption. An exact replay is idempotent; a reused case ID with any
-// different identity, timestamp, or bytes is a conflict.
+// different identity, timestamp, or bytes is a conflict, unless the stored
+// case was definitely rejected: then the new wire replaces it.
 func (d *DB) SavePendingCase(ctx context.Context, pending edge.PendingCase) error {
 	if d == nil || d.sqlDB == nil || d.key == nil {
 		return errors.New("sspedge: nil store")
@@ -74,7 +75,11 @@ func (d *DB) SavePendingCase(ctx context.Context, pending edge.PendingCase) erro
 	if err != nil {
 		return err
 	}
-	if exists {
+	if exists && existing.State == edge.CaseStateRejected {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM ssp_edge_pending_cases WHERE case_id=?`, pending.CaseID); err != nil {
+			return err
+		}
+	} else if exists {
 		if existing.EnvelopeID == pending.EnvelopeID &&
 			existing.Commitment == pending.Commitment &&
 			existing.CreatedAt.Equal(pending.CreatedAt) &&
@@ -110,7 +115,7 @@ func (d *DB) LoadPendingCase(ctx context.Context, caseID string) (edge.PendingCa
 		return edge.PendingCase{}, false, errors.New("sspedge: case ID is required")
 	}
 	row := d.sqlDB.QueryRowContext(ctx, `
-		SELECT envelope_id,commitment,raw_ciphertext,created_at
+		SELECT envelope_id,commitment,raw_ciphertext,created_at,state
 		FROM ssp_edge_pending_cases
 		WHERE case_id=?`, caseID)
 	pending, exists, err := d.scanPendingCase(row, caseID)
@@ -127,7 +132,8 @@ type rowScanner interface {
 func (d *DB) scanPendingCase(row rowScanner, caseID string) (edge.PendingCase, bool, error) {
 	var envelopeID, commitment, createdAtRaw string
 	var ciphertext []byte
-	err := row.Scan(&envelopeID, &commitment, &ciphertext, &createdAtRaw)
+	var state edge.CaseState
+	err := row.Scan(&envelopeID, &commitment, &ciphertext, &createdAtRaw, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return edge.PendingCase{}, false, nil
 	}
@@ -148,12 +154,13 @@ func (d *DB) scanPendingCase(row rowScanner, caseID string) (edge.PendingCase, b
 		Commitment: commitment,
 		Raw:        append([]byte(nil), raw...),
 		CreatedAt:  createdAt,
+		State:      state,
 	}, true, nil
 }
 
 func (d *DB) loadPendingCaseTx(ctx context.Context, tx *sql.Tx, caseID string) (edge.PendingCase, bool, error) {
 	return d.scanPendingCase(tx.QueryRowContext(ctx, `
-		SELECT envelope_id,commitment,raw_ciphertext,created_at
+		SELECT envelope_id,commitment,raw_ciphertext,created_at,state
 		FROM ssp_edge_pending_cases
 		WHERE case_id=?`, caseID), caseID)
 }
@@ -170,6 +177,20 @@ func validateAcceptedRemote(accepted edge.AcceptedRemoteCase) error {
 		return errors.New("sspedge: invalid accepted_remote receipt")
 	}
 	return nil
+}
+
+// MarkCaseRejected records a definite refusal of the exact stored envelope. The
+// bytes stay available to a retry; an accepted case never changes.
+func (d *DB) MarkCaseRejected(ctx context.Context, caseID, envelopeID string) error {
+	if d == nil || d.sqlDB == nil {
+		return errors.New("sspedge: nil store")
+	}
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	_, err := d.sqlDB.ExecContext(ctx, `
+		UPDATE ssp_edge_pending_cases SET state='rejected'
+		WHERE case_id=? AND envelope_id=? AND state='pending'`, caseID, envelopeID)
+	return err
 }
 
 // MarkCaseAcceptedRemote is the only transition to accepted_remote. A broker
@@ -214,13 +235,13 @@ func (d *DB) MarkCaseAcceptedRemote(ctx context.Context, accepted edge.AcceptedR
 		}
 		return errors.New("sspedge: accepted_remote receipt conflicts with stored evidence")
 	}
-	if state != "pending" {
+	if state != "pending" && state != "rejected" {
 		return errors.New("sspedge: pending case has invalid state")
 	}
 	_, err = tx.ExecContext(ctx, `
 		UPDATE ssp_edge_pending_cases
 		SET state='accepted_remote',authority_id=?,authority_revision=?,accepted_at=?
-		WHERE case_id=? AND state='pending'`,
+		WHERE case_id=? AND state IN ('pending','rejected')`,
 		accepted.Receipt.AuthorityID, accepted.Receipt.Revision, sqlTime(accepted.AcceptedAt), accepted.CaseID)
 	if err != nil {
 		return err

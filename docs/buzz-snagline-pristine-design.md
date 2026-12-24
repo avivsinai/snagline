@@ -554,8 +554,9 @@ from PostgreSQL is optional and does not affect edge delivery.
 
 - Control response lost after commit: resend exact bytes; PostgreSQL returns the
   original receipt.
-- Edge fails before commit: its encrypted pending spool retries exact bytes; no
-  remote acceptance is claimed.
+- Edge fails before commit: its encrypted pending spool keeps the exact bytes
+  for an explicit `RetryCase`; no remote acceptance is claimed. A definite
+  control rejection lets a new `OpenCase` replace them under the same case ID.
 - PostgreSQL unavailable: admission returns unavailable and no commit receipt.
 - JetStream unavailable: semantic commits succeed; outbox rows remain pending
   and edges reconcile through the authority API.

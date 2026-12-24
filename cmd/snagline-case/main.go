@@ -24,6 +24,7 @@ const (
 	sessionBindingPath    = "/run/snagline-case/session.json"
 	maxSessionBindingSize = 8 << 10
 	maxOpenInputSize      = 32 << 10
+	exitCaseSaved         = 3
 )
 
 var exactSHA256 = regexp.MustCompile(`\Asha256:[0-9a-f]{64}\z`)
@@ -46,13 +47,15 @@ type openInput struct {
 type commandResult struct {
 	OK                bool         `json:"ok"`
 	Code              string       `json:"code"`
-	CaseID            string       `json:"case_id"`
+	CaseID            string       `json:"case_id,omitempty"`
+	Reason            string       `json:"reason,omitempty"`
+	RetryCommand      string       `json:"retry_command,omitempty"`
 	EnvelopeID        string       `json:"envelope_id,omitempty"`
 	Commitment        string       `json:"commitment,omitempty"`
 	AuthorityID       string       `json:"authority_id,omitempty"`
 	AuthorityRevision int64        `json:"authority_revision,omitempty"`
 	Committed         bool         `json:"committed,omitempty"`
-	ExpiresAt         time.Time    `json:"expires_at,omitempty"`
+	ExpiresAt         time.Time    `json:"expires_at,omitzero"`
 	Advice            []safeAdvice `json:"advice,omitempty"`
 }
 
@@ -64,9 +67,14 @@ type safeAdvice struct {
 func main() {
 	config, err := parseCaseConfig(os.Args[1:])
 	if err != nil {
+		_ = writeJSON(os.Stdout, commandResult{Code: "invalid_arguments"})
 		os.Exit(2)
 	}
 	if err := runCase(context.Background(), config, sessionBindingPath, os.Stdin, os.Stdout); err != nil {
+		var failure caseFailure
+		if errors.As(err, &failure) {
+			os.Exit(failure.ExitCode())
+		}
 		os.Exit(1)
 	}
 }
@@ -116,21 +124,35 @@ func readOpenInput(r io.Reader) (openInput, error) {
 	return input, nil
 }
 
+// runCase writes exactly one JSON line for every outcome. A failure line has
+// only fixed codes and the bound case ID, never error text or case content.
 func runCase(ctx context.Context, config caseConfig, bindingPath string, stdin io.Reader, stdout io.Writer) error {
+	result, err := executeCase(ctx, config, bindingPath, stdin)
+	var failure caseFailure
+	if errors.As(err, &failure) {
+		result = commandResult(failure)
+	}
+	if writeErr := writeJSON(stdout, result); writeErr != nil {
+		return writeErr
+	}
+	return err
+}
+
+func executeCase(ctx context.Context, config caseConfig, bindingPath string, stdin io.Reader) (commandResult, error) {
 	binding, err := readSessionBinding(bindingPath)
 	if err != nil {
-		return err
+		return commandResult{}, caseFailure{Code: "invalid_session_binding"}
 	}
 	var input openInput
 	if config.Mode == "open" {
 		input, err = readOpenInput(stdin)
 		if err != nil {
-			return err
+			return commandResult{}, caseFailure{Code: "invalid_input", CaseID: binding.CaseID}
 		}
 	}
 	client, err := edgeclient.New(edgeclient.Config{Socket: binding.Socket})
 	if err != nil {
-		return err
+		return commandResult{}, edgeFailure(binding.CaseID, err)
 	}
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -140,34 +162,59 @@ func runCase(ctx context.Context, config caseConfig, bindingPath string, stdin i
 	case "open":
 		submission, err := client.OpenCase(ctx, edgeclient.OpenCaseRequest{CaseID: binding.CaseID, Domain: binding.Domain, Summary: input.Summary, PublicSummary: input.PublicSummary, ContextManifest: binding.ContextManifest, Registry: binding.Registry})
 		if err != nil {
-			return err
+			return commandResult{}, edgeFailure(binding.CaseID, err)
 		}
-		return writeJSON(stdout, acceptedResult(submission))
+		return acceptedResult(submission), nil
 	case "retry":
 		submission, err := client.RetryCase(ctx, binding.CaseID)
 		if err != nil {
-			return err
+			return commandResult{}, edgeFailure(binding.CaseID, err)
 		}
-		return writeJSON(stdout, acceptedResult(submission))
+		return acceptedResult(submission), nil
 	case "get":
 		record, err := client.GetCase(ctx, binding.CaseID)
 		if err != nil {
-			return err
+			return commandResult{}, edgeFailure(binding.CaseID, err)
 		}
-		return writeJSON(stdout, commandResult{OK: true, Code: "case_status", CaseID: record.CaseID, EnvelopeID: record.EnvelopeID, Commitment: record.Commitment, Committed: record.Committed, ExpiresAt: record.ExpiresAt})
+		return commandResult{OK: true, Code: "case_status", CaseID: record.CaseID, EnvelopeID: record.EnvelopeID, Commitment: record.Commitment, Committed: record.Committed, ExpiresAt: record.ExpiresAt}, nil
 	case "advice":
 		views, err := client.ListAdvice(ctx, binding.CaseID)
 		if err != nil {
-			return err
+			return commandResult{}, edgeFailure(binding.CaseID, err)
 		}
 		result := commandResult{OK: true, Code: "advice_status", CaseID: binding.CaseID, Advice: make([]safeAdvice, 0, len(views))}
 		for _, view := range views {
 			result.Advice = append(result.Advice, safeAdvice{AdviceID: view.AdviceID, ReceivedAt: view.ReceivedAt})
 		}
-		return writeJSON(stdout, result)
+		return result, nil
 	default:
-		return errors.New("snagline-case: unreachable mode")
+		return commandResult{}, caseFailure{Code: "invalid_arguments"}
 	}
+}
+
+// caseFailure is the failure line of one command.
+type caseFailure commandResult
+
+func (f caseFailure) Error() string { return "snagline-case: " + f.Code }
+
+// ExitCode is distinct when the case is saved and a retry can still send it.
+func (f caseFailure) ExitCode() int {
+	if f.RetryCommand != "" {
+		return exitCaseSaved
+	}
+	return 1
+}
+
+func edgeFailure(caseID string, err error) caseFailure {
+	failure := caseFailure{Code: "edge_unavailable", CaseID: caseID}
+	var refused *edgeclient.EdgeError
+	if errors.As(err, &refused) {
+		failure.Code, failure.Reason = refused.Code, refused.Reason
+	}
+	if failure.Code == "case_pending" || failure.Code == "already_pending" {
+		failure.RetryCommand = "snagline-case retry"
+	}
+	return failure
 }
 
 func acceptedResult(submission edgeclient.CaseSubmission) commandResult {

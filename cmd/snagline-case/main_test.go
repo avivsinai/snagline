@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +135,45 @@ func TestRunCaseRejectsMalformedOrInvalidUTF8StdinBeforeCallingEdge(t *testing.T
 				t.Fatal("bad stdin accepted")
 			}
 		})
+	}
+}
+
+func TestRunCaseReportsSavedCase(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "e.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := `{"ok":false,"code":"case_pending"}`
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(reply))
+	}))
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	descriptor := writeBinding(t, dir, socket)
+
+	for _, step := range []struct {
+		reply, want string
+		exitCode    int
+	}{
+		{reply, `{"ok":false,"code":"case_pending","case_id":"case-1","retry_command":"snagline-case retry"}`, 3},
+		{`{"ok":false,"code":"case_rejected","reason":"unprocessable"}`, `{"ok":false,"code":"case_rejected","case_id":"case-1","reason":"unprocessable"}`, 1},
+		{`CONFIDENTIAL proxy page`, `{"ok":false,"code":"edge_unavailable","case_id":"case-1"}`, 1},
+	} {
+		reply = step.reply
+		var out bytes.Buffer
+		err := runCase(context.Background(), caseConfig{Mode: "open"}, descriptor, strings.NewReader(`{"summary":"s","public_summary":"p"}`), &out)
+		if got := strings.TrimSpace(out.String()); got != step.want {
+			t.Fatalf("edge reply %s printed %q, want %q", step.reply, got, step.want)
+		}
+		var exit interface{ ExitCode() int }
+		if !errors.As(err, &exit) || exit.ExitCode() != step.exitCode {
+			t.Fatalf("edge reply %s returned %v, want exit code %d", step.reply, err, step.exitCode)
+		}
 	}
 }
 

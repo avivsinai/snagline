@@ -293,6 +293,7 @@ func (f *fakeStore) MarkCaseAcceptedRemote(_ context.Context, c AcceptedRemoteCa
 	f.acceptedCases = append(f.acceptedCases, c)
 	return nil
 }
+func (f *fakeStore) MarkCaseRejected(context.Context, string, string) error { return nil }
 func (f *fakeStore) SavePendingAdvice(_ context.Context, p PendingAdvice) error {
 	f.pendingAdvice = append(f.pendingAdvice, cloneAdvice(p))
 	return nil
