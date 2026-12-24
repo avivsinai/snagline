@@ -1,24 +1,28 @@
 package controlclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
 	"github.com/avivsinai/snagline/internal/edge"
+	"github.com/avivsinai/snagline/internal/ssp"
 )
 
 type controlRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -153,6 +157,40 @@ func TestClientMapsBoundedAuthorityReads(t *testing.T) {
 	}
 	if len(page.Deliveries) != 1 || page.Deliveries[0].Sequence != 4 || string(page.Deliveries[0].Raw) != "x" || page.HighWatermark != 4 {
 		t.Fatalf("page=%+v", page)
+	}
+}
+
+func TestListEdgeDeliveriesRecoversBacklogOfMaximumSizeEnvelopes(t *testing.T) {
+	const backlog = 100
+	serverCert, clientCert, roots := testTLS(t)
+	raw := bytes.Repeat([]byte("x"), ssp.MaxEnvelopeBytes)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		after, afterErr := strconv.ParseInt(r.URL.Query().Get("after_sequence"), 10, 64)
+		limit, limitErr := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
+		if afterErr != nil || limitErr != nil {
+			t.Errorf("URL=%s", r.URL)
+			return
+		}
+		page := edgeDeliveriesResponse{HighWatermark: backlog, CompleteThrough: min(after+limit, backlog)}
+		for sequence := after + 1; sequence <= page.CompleteThrough; sequence++ {
+			page.Deliveries = append(page.Deliveries, deliveryResponse{Sequence: sequence, Kind: "case", CaseID: strings.Repeat("c", 512), EnvelopeID: strings.Repeat("e", 512), Commitment: "sha256:" + strings.Repeat("a", 64), Raw: raw, AuthorityRevision: sequence})
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{serverCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
+	server.StartTLS()
+	defer server.Close()
+	client, err := New(Config{Endpoint: server.URL, TLS: &tls.Config{MinVersion: tls.VersionTLS13, ServerName: "localhost", RootCAs: roots, Certificates: []tls.Certificate{clientCert}}, Workload: edge.WorkloadIdentity{PrincipalID: "edge", EdgeID: "edge-1", EdgeGeneration: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := int64(0)
+	for recovered < backlog {
+		page, err := client.ListEdgeDeliveries(context.Background(), authority.EdgeDeliveryQuery{TenantID: "tenant-a", EdgeID: "edge-1", EdgeGeneration: 2, AfterSequence: recovered, Limit: 100})
+		if err != nil || page.CompleteThrough == recovered {
+			t.Fatalf("recovered %d of %d deliveries: %v", recovered, backlog, err)
+		}
+		recovered = page.CompleteThrough
 	}
 }
 

@@ -181,9 +181,9 @@ func (p *Projector) projectRecord(ctx context.Context, state *State, record Comm
 		state.Records[record.Sequence] = entry
 	}
 	// A record becomes a durable parked projection after exhausting its retry
-	// budget. The next run advances past that disposable projection while
-	// retaining its exact evidence and error for operators. PostgreSQL facts
-	// and edge delivery are unaffected.
+	// budget, which a relay outage does not use. The next run advances past
+	// that disposable projection while retaining its exact evidence and error
+	// for operators. PostgreSQL facts and edge delivery are unaffected.
 	if entry.Status == StatusPoison {
 		return false, nil
 	}
@@ -258,6 +258,9 @@ func (p *Projector) supersedeExpiredAbsent(ctx context.Context, state *State, re
 	replacement := Delivery{
 		Record: record, EventID: prepared.ID, RootEventID: current.RootEventID,
 		Wire: append([]byte(nil), prepared.Wire...), Status: StatusPrepared,
+		// The publish horizon is shorter than the retry budget: a refused
+		// record that restarted its count here would never be parked.
+		Attempts:   current.Attempts,
 		Superseded: history,
 	}
 	state.Records[record.Sequence] = replacement

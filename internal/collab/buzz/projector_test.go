@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -564,6 +567,115 @@ func TestNostrDigestMatchesStockSerializationForHTMLAndLineSeparators(t *testing
 	if got != want {
 		t.Fatalf("digest = %x, want stock serialization %x", got, want)
 	}
+}
+
+func TestProjectorPublishesEveryCaseAfterLongRelayOutage(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			state := projectThroughStockRelay(t, 65*time.Minute, func(elapsed time.Duration, _ string, _ []byte) (int, string) {
+				if elapsed < time.Hour {
+					return status, `{"error":"unavailable"}`
+				}
+				return 0, ""
+			})
+			for sequence := uint64(1); sequence <= 3; sequence++ {
+				if got := state.Records[sequence].Status; got != StatusPublished {
+					t.Errorf("case %d after the relay recovered = %q, want %q", sequence, got, StatusPublished)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectorParksRefusedEventAndPublishesLaterCases(t *testing.T) {
+	for name, refuse := range map[string]func(eventID string) (int, string){
+		"HTTP 400": func(string) (int, string) { return http.StatusBadRequest, `{"error":"invalid"}` },
+		"accepted false": func(eventID string) (int, string) {
+			return http.StatusOK, `{"event_id":"` + eventID + `","accepted":false,"message":"invalid"}`
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := projectThroughStockRelay(t, time.Hour, func(_ time.Duration, path string, body []byte) (int, string) {
+				if path != "/events" || !bytes.Contains(body, []byte("case-1")) {
+					return 0, ""
+				}
+				return refuse(decodeStockTestEvent(t, body).ID)
+			})
+			for sequence, want := range map[uint64]DeliveryStatus{1: StatusPoison, 2: StatusPublished, 3: StatusPublished} {
+				if got := state.Records[sequence].Status; got != want {
+					t.Errorf("case %d = %q, want %q", sequence, got, want)
+				}
+			}
+		})
+	}
+}
+
+// projectThroughStockRelay runs the projector and the stock relay client over
+// three cases on a simulated clock, with the poll and backoff intervals of the
+// example configuration. fault answers a request when its status is not zero;
+// otherwise the relay stores and resolves events normally.
+func projectThroughStockRelay(t *testing.T, duration time.Duration, fault func(elapsed time.Duration, path string, body []byte) (int, string)) State {
+	t.Helper()
+	now := projectorNow
+	stored := make(map[string][]byte)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if status, response := fault(now.Sub(projectorNow), r.URL.Path, body); status != 0 {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, response)
+			return
+		}
+		if r.URL.Path == "/events" {
+			event := decodeStockTestEvent(t, body)
+			stored[event.ID] = body
+			_, _ = io.WriteString(w, `{"event_id":"`+event.ID+`","accepted":true,"message":""}`)
+			return
+		}
+		var filters []stockIDFilter
+		if err := json.Unmarshal(body, &filters); err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "[%s]", stored[filters[0].IDs[0]])
+	}))
+	defer relay.Close()
+
+	signer := newStockTestSigner(t)
+	client := newStockTestClient(t, relay, signer, now)
+	client.clock = func() time.Time { return now }
+	source := &fakeFactSource{}
+	verifier := fakeVerifier{envelopes: make(map[string]ssp.Envelope)}
+	for sequence := uint64(1); sequence <= 3; sequence++ {
+		caseID, envelopeID := fmt.Sprintf("case-%d", sequence), fmt.Sprintf("envelope-%d", sequence)
+		record := testCaseRecord(sequence, caseID, envelopeID, "support/sre")
+		record.Raw = []byte(caseID)
+		source.records = append(source.records, record)
+		verifier.envelopes[caseID] = testCaseEnvelope(caseID, envelopeID, "support/sre")
+	}
+	store := NewMemoryStore()
+	projector, err := NewProjector(ProjectorConfig{
+		Source: source, Verifier: verifier,
+		Channels: fakeChannels{"support/sre": "11111111-1111-1111-1111-111111111111"},
+		Store:    store, Signer: signer, Relay: client, Clock: client.clock,
+		CaseMentionPubKey: "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for backoff := time.Second; now.Sub(projectorNow) < duration; {
+		if _, err := projector.Project(context.Background(), 100); err != nil {
+			now = now.Add(backoff)
+			backoff = min(2*backoff, time.Minute)
+			continue
+		}
+		now = now.Add(5 * time.Second)
+		backoff = time.Second
+	}
+	return store.State()
 }
 
 type fakeFactSource struct{ records []CommittedFact }

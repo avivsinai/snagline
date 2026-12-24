@@ -22,7 +22,14 @@ import (
 	"github.com/avivsinai/snagline/internal/ssp"
 )
 
-const defaultRequestTimeout = 10 * time.Second
+const (
+	defaultRequestTimeout = 10 * time.Second
+	maxResponseBytes      = 1 << 20
+	// maxDeliveriesPerPage keeps a page of maximum-size envelopes inside
+	// maxResponseBytes: base64 grows an envelope by 4/3, and 8 KiB covers the
+	// other JSON fields of one delivery.
+	maxDeliveriesPerPage = maxResponseBytes / (ssp.MaxEnvelopeBytes*4/3 + 8<<10)
+)
 
 var ErrRejected = errors.New("controlclient: control plane rejected request")
 
@@ -110,6 +117,7 @@ func (c *Client) Submit(ctx context.Context, workload edge.WorkloadIdentity, raw
 // ListEdgeDeliveries supplies the authority-backed recovery read used by
 // sspedge.AuthorityReconciler. The route identity is derived from the fixed
 // mTLS workload; tenant is only a local consistency assertion and never sent.
+// A page can be shorter than query.Limit; CompleteThrough reports its end.
 func (c *Client) ListEdgeDeliveries(ctx context.Context, query authority.EdgeDeliveryQuery) (authority.EdgeDeliveryPage, error) {
 	if c == nil || c.endpoint == nil || c.workload.EdgeID == "" || query.EdgeID != c.workload.EdgeID || query.EdgeGeneration != c.workload.EdgeGeneration || query.TenantID == "" {
 		return authority.EdgeDeliveryPage{}, errors.New("controlclient: invalid certificate-bound edge delivery query")
@@ -118,7 +126,7 @@ func (c *Client) ListEdgeDeliveries(ctx context.Context, query authority.EdgeDel
 	if query.Validate() != nil {
 		return authority.EdgeDeliveryPage{}, errors.New("controlclient: invalid certificate-bound edge delivery query")
 	}
-	path := "/v1/edges/" + url.PathEscape(query.EdgeID) + "/generations/" + strconv.FormatInt(query.EdgeGeneration, 10) + "/deliveries?after_sequence=" + strconv.FormatInt(query.AfterSequence, 10) + "&limit=" + strconv.Itoa(query.Limit)
+	path := "/v1/edges/" + url.PathEscape(query.EdgeID) + "/generations/" + strconv.FormatInt(query.EdgeGeneration, 10) + "/deliveries?after_sequence=" + strconv.FormatInt(query.AfterSequence, 10) + "&limit=" + strconv.Itoa(min(query.Limit, maxDeliveriesPerPage))
 	var response edgeDeliveriesResponse
 	if err := c.call(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return authority.EdgeDeliveryPage{}, err
@@ -206,7 +214,7 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, res
 		}
 		return err
 	}
-	decoder := json.NewDecoder(io.LimitReader(reply.Body, 1<<20))
+	decoder := json.NewDecoder(io.LimitReader(reply.Body, maxResponseBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(response); err != nil {
 		return fmt.Errorf("controlclient: decode response: %w", err)
