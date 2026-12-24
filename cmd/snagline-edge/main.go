@@ -45,8 +45,9 @@ func (api edgeLocalAPI) MarkFrontDelivered(ctx context.Context, receipt sspedge.
 }
 
 type apiError struct {
-	OK   bool   `json:"ok"`
-	Code string `json:"code"`
+	OK     bool   `json:"ok"`
+	Code   string `json:"code"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type openCaseRequestWire struct {
@@ -127,7 +128,7 @@ func newHandler(service edgeAPI) http.Handler {
 		}
 		result, err := service.OpenCase(r.Context(), edge.OpenCaseRequest{CaseID: input.CaseID, Domain: input.Domain, Summary: input.Summary, PublicSummary: input.PublicSummary, ContextManifest: input.ContextManifest, Registry: edge.RegistryCoordinates{RoutingEpoch: input.Registry.RoutingEpoch, Revision: input.Registry.Revision, Hash: input.Registry.Hash}})
 		if err != nil {
-			writeHTTP(w, http.StatusUnprocessableEntity, apiError{OK: false, Code: "case_rejected"})
+			writeCaseError(w, err, http.StatusUnprocessableEntity, "case_not_saved")
 			return
 		}
 		writeHTTP(w, http.StatusAccepted, caseSubmissionResponse(result))
@@ -141,7 +142,7 @@ func newHandler(service edgeAPI) http.Handler {
 		}
 		result, err := service.RetryCase(r.Context(), r.PathValue("caseID"))
 		if err != nil {
-			writeHTTP(w, http.StatusUnprocessableEntity, apiError{OK: false, Code: "retry_rejected"})
+			writeCaseError(w, err, http.StatusInternalServerError, "edge_state_invalid")
 			return
 		}
 		writeHTTP(w, http.StatusAccepted, caseSubmissionResponse(result))
@@ -235,7 +236,7 @@ func newHandler(service edgeAPI) http.Handler {
 	mux.HandleFunc("GET /v1/cases/{caseID}", func(w http.ResponseWriter, r *http.Request) {
 		result, err := service.GetCase(r.Context(), r.PathValue("caseID"))
 		if err != nil {
-			writeHTTP(w, http.StatusNotFound, apiError{OK: false, Code: "not_found"})
+			writeCaseError(w, err, http.StatusNotFound, "not_found")
 			return
 		}
 		writeHTTP(w, http.StatusOK, caseRecordResponse(result))
@@ -249,6 +250,26 @@ func newHandler(service edgeAPI) http.Handler {
 		writeHTTP(w, http.StatusOK, adviceResponse(result))
 	})
 	return mux
+}
+
+// writeCaseError tells a caller what the edge still holds for the case. The
+// fallback covers local failures that say nothing about a saved case.
+func writeCaseError(w http.ResponseWriter, err error, status int, code string) {
+	var reason string
+	var rejected *edge.RejectedError
+	switch {
+	case errors.As(err, &rejected):
+		status, code, reason = http.StatusUnprocessableEntity, "case_rejected", rejected.Reason
+	case errors.Is(err, edge.ErrCasePending):
+		status, code = http.StatusServiceUnavailable, "case_pending"
+	case errors.Is(err, edge.ErrAlreadyPending):
+		status, code = http.StatusConflict, "already_pending"
+	case errors.Is(err, edge.ErrAlreadyAccepted):
+		status, code = http.StatusConflict, "already_accepted"
+	case errors.Is(err, edge.ErrNotFound):
+		status, code = http.StatusNotFound, "not_found"
+	}
+	writeHTTP(w, status, apiError{OK: false, Code: code, Reason: reason})
 }
 
 func caseSubmissionResponse(value edge.CaseSubmission) caseSubmissionResponseWire {

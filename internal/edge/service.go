@@ -21,8 +21,16 @@ var (
 	ErrNotFound              = errors.New("edge: not found")
 	ErrNotCommitted          = errors.New("edge: case is not committed")
 	ErrAlreadyPending        = errors.New("edge: case already has a pending submission")
+	ErrAlreadyAccepted       = errors.New("edge: case was already accepted by the authority")
+	ErrCasePending           = errors.New("edge: case is saved but not accepted by the authority")
 	ErrPendingAdviceConflict = errors.New("edge: pending advice conflicts with finalization request")
 )
+
+// RejectedError is a definite refusal by the control plane of the exact
+// submitted bytes. A transport failure or an unavailable authority is not one.
+type RejectedError struct{ Reason string }
+
+func (e *RejectedError) Error() string { return "edge: control plane rejected envelope: " + e.Reason }
 
 var sha256Commitment = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -46,14 +54,24 @@ type OpenCaseRequest struct {
 	Registry        RegistryCoordinates
 }
 
+type CaseState string
+
+const (
+	CaseStatePending        CaseState = "pending"
+	CaseStateRejected       CaseState = "rejected"
+	CaseStateAcceptedRemote CaseState = "accepted_remote"
+)
+
 // PendingCase is the encrypted-spool record. Implementations must encrypt Raw
-// at rest and preserve it byte-for-byte until the global authority accepts it.
+// at rest and preserve it byte-for-byte until the global authority accepts it
+// or a new open replaces it after a definite rejection. The store owns State.
 type PendingCase struct {
 	EnvelopeID string
 	CaseID     string
 	Commitment string
 	Raw        []byte
 	CreatedAt  time.Time
+	State      CaseState
 }
 
 // CommitReceipt is issued by PostgreSQL, the global transactional authority.
@@ -101,6 +119,7 @@ type AdviceView struct {
 type EncryptedPendingSpool interface {
 	SavePendingCase(context.Context, PendingCase) error
 	LoadPendingCase(context.Context, string) (PendingCase, bool, error)
+	MarkCaseRejected(ctx context.Context, caseID, envelopeID string) error
 	MarkCaseAcceptedRemote(context.Context, AcceptedRemoteCase) error
 }
 
@@ -203,6 +222,7 @@ type CaseSubmission struct {
 // OpenCase signs one exact SSP case, durably spools its bytes, then submits
 // those same bytes. A failed/lost submission remains pending and never causes a
 // committed claim. RetryCase always resubmits the stored bytes without signing.
+// Only a definitely rejected case can be opened again under the same case ID.
 func (s *Service) OpenCase(ctx context.Context, request OpenCaseRequest) (CaseSubmission, error) {
 	if s == nil {
 		return CaseSubmission{}, errors.New("edge: nil service")
@@ -210,9 +230,11 @@ func (s *Service) OpenCase(ctx context.Context, request OpenCaseRequest) (CaseSu
 	if err := validateOpenCaseRequest(request); err != nil {
 		return CaseSubmission{}, err
 	}
-	if _, exists, err := s.store.LoadPendingCase(ctx, request.CaseID); err != nil {
+	if saved, exists, err := s.store.LoadPendingCase(ctx, request.CaseID); err != nil {
 		return CaseSubmission{}, fmt.Errorf("edge: load pending case: %w", err)
-	} else if exists {
+	} else if exists && saved.State == CaseStateAcceptedRemote {
+		return CaseSubmission{}, ErrAlreadyAccepted
+	} else if exists && saved.State != CaseStateRejected {
 		return CaseSubmission{}, ErrAlreadyPending
 	}
 	now := s.clock().UTC()
@@ -262,7 +284,12 @@ func (s *Service) RetryCase(ctx context.Context, caseID string) (CaseSubmission,
 	if !ok {
 		return CaseSubmission{}, ErrNotFound
 	}
-	return s.submitPending(ctx, pending)
+	result, err := s.submitPending(ctx, pending)
+	if err != nil && pending.State == CaseStateAcceptedRemote {
+		// The stored receipt stands even when control no longer replays it.
+		return result, ErrAlreadyAccepted
+	}
+	return result, err
 }
 
 func (s *Service) submitPending(ctx context.Context, pending PendingCase) (CaseSubmission, error) {
@@ -270,20 +297,27 @@ func (s *Service) submitPending(ctx context.Context, pending PendingCase) (CaseS
 	receipt, err := s.gateway.Submit(ctx, WorkloadIdentity{
 		PrincipalID: s.principalID, EdgeID: s.edgeID, EdgeGeneration: s.edgeGeneration,
 	}, append([]byte(nil), pending.Raw...))
+	var rejected *RejectedError
+	if errors.As(err, &rejected) {
+		if markErr := s.store.MarkCaseRejected(ctx, pending.CaseID, pending.EnvelopeID); markErr != nil {
+			return result, fmt.Errorf("%w: mark rejected case: %w", ErrCasePending, markErr)
+		}
+		return result, err
+	}
 	if err != nil {
-		return result, fmt.Errorf("edge: submit pending case: %w", err)
+		return result, fmt.Errorf("%w: submit: %w", ErrCasePending, err)
 	}
 	if receipt.EnvelopeID != pending.EnvelopeID {
-		return result, errors.New("edge: authority accepted different envelope")
+		return result, fmt.Errorf("%w: authority accepted different envelope", ErrCasePending)
 	}
 	if receipt.Commitment != pending.Commitment {
-		return result, errors.New("edge: authority accepted different commitment")
+		return result, fmt.Errorf("%w: authority accepted different commitment", ErrCasePending)
 	}
 	if receipt.AuthorityID == "" || receipt.Revision <= 0 {
-		return result, errors.New("edge: gateway returned incomplete commit receipt")
+		return result, fmt.Errorf("%w: gateway returned incomplete commit receipt", ErrCasePending)
 	}
 	if err := s.store.MarkCaseAcceptedRemote(ctx, AcceptedRemoteCase{EnvelopeID: pending.EnvelopeID, CaseID: pending.CaseID, Commitment: pending.Commitment, Receipt: receipt, AcceptedAt: s.clock().UTC()}); err != nil {
-		return result, fmt.Errorf("edge: mark accepted remote case: %w", err)
+		return result, fmt.Errorf("%w: mark accepted remote case: %w", ErrCasePending, err)
 	}
 	result.AcceptedRemote, result.Receipt = true, receipt
 	return result, nil
@@ -294,10 +328,22 @@ func (s *Service) GetCase(ctx context.Context, caseID string) (CaseRecord, error
 	if err != nil {
 		return CaseRecord{}, err
 	}
-	if !ok {
-		return CaseRecord{}, ErrNotFound
+	if ok {
+		return c, nil
 	}
-	return c, nil
+	saved, exists, err := s.store.LoadPendingCase(ctx, caseID)
+	switch {
+	case err != nil:
+		return CaseRecord{}, err
+	case !exists:
+		return CaseRecord{}, ErrNotFound
+	case saved.State == CaseStateRejected:
+		return CaseRecord{}, &RejectedError{}
+	case saved.State == CaseStateAcceptedRemote:
+		return CaseRecord{}, ErrAlreadyAccepted
+	default:
+		return CaseRecord{}, ErrCasePending
+	}
 }
 func (s *Service) ListAdvice(ctx context.Context, caseID string) ([]AdviceView, error) {
 	return s.store.ListAdvice(ctx, caseID)

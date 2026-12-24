@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 ### Fixed
+- `snagline-case` now prints one JSON line with a fixed code for each failure. Before, it exited 1 with no output. When control is unavailable, `open` and `retry` report `case_pending` with the case ID and the retry command, and exit with code 3.
+- A case that control definitely rejects no longer blocks its case ID: a new `open` replaces it. Before, each later `open` failed.
 - Retrying a case that the authority already accepted now succeeds. Before, `snagline-case retry`, and an `open` whose first response was lost, reported a rejection for a live case.
 - `snagline-edge` and `snagline-delivery` now reconnect to NATS after an outage of any length. Before, they gave up after 60 attempts (about two minutes) and needed a restart.
 - `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
@@ -14,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - One event that a healthy Buzz relay refuses no longer blocks all later cases. The projector now parks it after its retry budget, as documented.
 - `snagline-edge` recovers a backlog of large envelopes. Before, a reconciliation page above 1 MiB failed on each try and stopped the edge from starting.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
+
+### Changed
+- The edge local API no longer answers every failed open with `422 case_rejected`. It uses `503 case_pending`, `409 already_pending`, `409 already_accepted`, `422 case_not_saved`, and `422 case_rejected` with a `reason` only for a control rejection. The retry route uses the same codes in place of `retry_rejected`.
 
 ## [0.1.6] - 2026-12-12
 ### Changed
