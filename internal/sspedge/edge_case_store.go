@@ -241,7 +241,7 @@ func (d *DB) MarkCaseAcceptedRemote(ctx context.Context, accepted edge.AcceptedR
 	_, err = tx.ExecContext(ctx, `
 		UPDATE ssp_edge_pending_cases
 		SET state='accepted_remote',authority_id=?,authority_revision=?,accepted_at=?
-		WHERE case_id=?`,
+		WHERE case_id=? AND state IN ('pending','rejected')`,
 		accepted.Receipt.AuthorityID, accepted.Receipt.Revision, sqlTime(accepted.AcceptedAt), accepted.CaseID)
 	if err != nil {
 		return err

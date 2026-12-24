@@ -60,7 +60,7 @@ Every invocation prints one JSON line on standard output. A failure line has
 | `case_pending` | 3 | The edge saved the signed case but control did not accept it yet. Run the command in `retry_command`; nothing retries it for you. |
 | `already_pending` | 3 | An earlier `open` is saved and still waits. The new input was not saved. Run the command in `retry_command`. |
 | `case_rejected` | 1 | Control refused the exact signed case; `reason` holds its code. After the cause is fixed, `open` signs a new case under the same case ID. |
-| `already_accepted` | 1 | The authority accepted this case earlier. Do not open it again; use `get` and `advice`. |
+| `already_accepted` | 1 | The authority accepted this case, so do not open it again. From `get`, it means that the edge has not received the case record yet: run `get` again later. |
 | `case_not_saved` | 1 | The edge could not create or save the case. |
 | `not_found` | 1 | The edge has no case for this binding. |
 | `edge_unavailable` | 1 | The edge gave no usable answer, so the result of an `open` is unknown. Run `retry`: `not_found` means that nothing was saved. |

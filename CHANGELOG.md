@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Retrying a case that the authority already accepted now succeeds. Before, `snagline-case retry`, and an `open` whose first response was lost, reported a rejection for a live case.
 - `snagline-edge` and `snagline-delivery` now reconnect to NATS after an outage of any length. Before, they gave up after 60 attempts (about two minutes) and needed a restart.
 - `snagline-edge` waits one second after a failed JetStream fetch. Before, a closed connection made it use a full CPU core and flood the log.
+### Changed
+- The edge local API no longer answers every failed open with `422 case_rejected`. It uses `503 case_pending`, `409 already_pending`, `409 already_accepted`, `422 case_not_saved`, and `422 case_rejected` with a `reason` only for a control rejection. The retry route uses the same codes in place of `retry_rejected`.
 
 ## [0.1.6] - 2026-12-12
 ### Changed
