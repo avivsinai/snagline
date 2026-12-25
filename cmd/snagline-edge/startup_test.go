@@ -18,28 +18,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/snagline/internal/deliverystream"
 	"github.com/avivsinai/snagline/internal/sspedge"
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 )
 
 func TestEdgeStartsAndReportsWhyLiveDeliveryIsDown(t *testing.T) {
-	control := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"deliveries":[],"high_watermark":0,"complete_through":0}`)
-	}))
-	defer control.Close()
-	broker, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true, Username: "other", Password: "other",
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: control.TLS.Certificates},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go broker.Start()
-	defer broker.Shutdown()
-	if !broker.ReadyForConnections(5 * time.Second) {
-		t.Fatal("NATS server did not become ready")
-	}
+	control := idleControl(t)
+	broker := startBroker(t, control, natsserver.Options{Username: "other", Password: "other"})
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +81,65 @@ func TestEdgeStartsAndReportsWhyLiveDeliveryIsDown(t *testing.T) {
 	if err := runEdge(context.Background(), config); err == nil {
 		t.Fatal("edge started with an invalid NATS credentials file")
 	}
+}
+
+func TestEdgeBecomesReadyWhenJetStreamConnects(t *testing.T) {
+	control := idleControl(t)
+	broker := startBroker(t, control, natsserver.Options{JetStream: true, StoreDir: t.TempDir()})
+	admin, err := nats.Connect(broker.ClientURL(), nats.Secure(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: control.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	js, err := jetstream.New(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deliverystream.EnsureStream(context.Background(), js, deliverystream.StreamModeSingleNodeTest); err != nil {
+		t.Fatal(err)
+	}
+	config := edgeStartupConfig(t, control)
+	config.NATSURL = broker.ClientURL()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- runEdge(ctx, config) }()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for socketStatus(t, config.OpsSocket, "/readyz") != http.StatusOK {
+		if time.Now().After(deadline) {
+			t.Fatal("edge did not become ready with a working JetStream")
+		}
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatalf("edge shutdown: %v", err)
+	}
+}
+
+func idleControl(t *testing.T) *httptest.Server {
+	t.Helper()
+	control := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"deliveries":[],"high_watermark":0,"complete_through":0}`)
+	}))
+	t.Cleanup(control.Close)
+	return control
+}
+
+func startBroker(t *testing.T, control *httptest.Server, options natsserver.Options) *natsserver.Server {
+	t.Helper()
+	options.Host, options.Port, options.NoLog, options.NoSigs = "127.0.0.1", -1, true, true
+	options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: control.TLS.Certificates}
+	broker, err := natsserver.NewServer(&options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go broker.Start()
+	t.Cleanup(broker.Shutdown)
+	if !broker.ReadyForConnections(5 * time.Second) {
+		t.Fatal("NATS server did not become ready")
+	}
+	return broker
 }
 
 type lineWriter chan string

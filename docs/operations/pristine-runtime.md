@@ -114,7 +114,7 @@ Order dependencies from authority outward:
 4. Start each edge. It reconciles from PostgreSQL before binding its local Unix
    socket, so a bound private socket means startup reconciliation completed.
    It needs the control service, but not JetStream: without JetStream it starts,
-   stays not ready, reconciles every 30 seconds, and tries to connect again
+   stays not ready, reconciles about every 30 seconds, and tries to connect again
    after each pass. The log says if JetStream is unavailable or if it refused
    the TLS or credential configuration. Missing or invalid local NATS files
    still stop the edge at startup.
