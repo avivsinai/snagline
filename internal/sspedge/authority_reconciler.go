@@ -85,6 +85,7 @@ func (r *AuthorityReconciler) FetchAfter(ctx context.Context, id EdgeIdentity, a
 			EdgeGeneration: id.Generation,
 			Subject:        subject,
 			Raw:            append([]byte(nil), delivery.Raw...),
+			authorityRow:   &delivery,
 		})
 		expected++
 	}

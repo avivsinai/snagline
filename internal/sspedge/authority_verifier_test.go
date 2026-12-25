@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -162,6 +164,99 @@ func TestAuthorityVerifierRejectsDurableMissingEvidenceAndRetriesUnboundCarrier(
 		EdgeGeneration: fixture.generation, Raw: uncommittedAdvice,
 	})
 	assertTransientVerificationError(t, err)
+}
+
+func TestReconcileUsesThePageAndOneRegistryForEveryDelivery(t *testing.T) {
+	fixture := newAuthorityVerifierFixture(t)
+	source := &pageAuthority{verifierAuthority: fixture.authority}
+	for index, emittedAt := range []time.Time{
+		fixture.emittedAt,
+		fixture.emittedAt.Add(time.Minute),
+		fixture.emittedAt.Add(30 * time.Minute), // after the registry expired
+	} {
+		source.add(t, fixture, int64(index+1), emittedAt)
+	}
+	dir, key := privateStorePaths(t)
+	db, err := Open(context.Background(), OpenOptions{Path: filepath.Join(dir, "edge.db"), KeyFilePath: key, Tenant: fixture.tenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	id := EdgeIdentity{TenantID: fixture.tenant, EdgeID: fixture.edgeID, Generation: fixture.generation}
+	if err := db.RequireReconciliation(context.Background(), id, 0, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	reconciler, err := NewAuthorityReconciler(source, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := NewAuthorityVerifier(AuthorityVerifierConfig{Tenant: fixture.tenant, Authority: source, RegistryTrust: fixture.trust})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := NewJournalConsumer(db, verifier, id, reconciler)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := consumer.Reconcile(context.Background(), time.Now())
+	if err != nil || result.Applied != 3 || !result.Resumed {
+		t.Fatalf("reconcile = %+v, %v", result, err)
+	}
+	if accepted := count(t, db, "ssp_edge_cases"); accepted != 2 {
+		t.Fatalf("accepted cases = %d, want 2", accepted)
+	}
+	var reason string
+	if err := db.sqlDB.QueryRow(`SELECT reason FROM ssp_edge_deliveries WHERE delivery_seq=3`).Scan(&reason); err != nil || reason != "invalid_registry_proof" {
+		t.Fatalf("case emitted after the registry expired: reason = %q, %v, want invalid_registry_proof", reason, err)
+	}
+	if source.deliveryCalls != 1 || source.registryCalls != 1 || source.caseCalls != 2 {
+		t.Fatalf("authority calls delivery=%d registry=%d case=%d, want 1, 1 and 2", source.deliveryCalls, source.registryCalls, source.caseCalls)
+	}
+}
+
+// pageAuthority serves several committed cases from the fixture's registry.
+type pageAuthority struct {
+	*verifierAuthority
+	deliveries []authority.EdgeDelivery
+	cases      map[string]authority.CaseRecord
+}
+
+func (a *pageAuthority) add(t *testing.T, fixture authorityVerifierFixture, sequence int64, emittedAt time.Time) {
+	t.Helper()
+	var envelope ssp.Envelope
+	if err := json.Unmarshal(fixture.caseRecord.Raw, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	record := fixture.caseRecord
+	record.CaseID, record.EnvelopeID = fmt.Sprintf("case-%d", sequence), fmt.Sprintf("case-envelope-%d", sequence)
+	record.ExpiresAt = emittedAt.Add(10 * time.Minute)
+	envelope.CaseID, envelope.ID, envelope.Signature = record.CaseID, record.EnvelopeID, ""
+	envelope.EmittedAt, envelope.ExpiresAt = emittedAt.Format(time.RFC3339), record.ExpiresAt.Format(time.RFC3339)
+	record.Raw = signVerifierEnvelope(t, envelope, fixture.edgeSigning, emittedAt)
+	var err error
+	if record.Commitment, err = ssp.EnvelopeCommitment(record.Raw, emittedAt); err != nil {
+		t.Fatal(err)
+	}
+	if a.cases == nil {
+		a.cases = make(map[string]authority.CaseRecord)
+	}
+	a.cases[record.CaseID] = record
+	a.deliveries = append(a.deliveries, authority.EdgeDelivery{
+		Sequence: sequence, Kind: "case", CaseID: record.CaseID, EnvelopeID: record.EnvelopeID,
+		Commitment: record.Commitment, Raw: record.Raw, AuthorityRevision: record.AuthorityRevision,
+	})
+}
+
+func (a *pageAuthority) ListEdgeDeliveries(_ context.Context, query authority.EdgeDeliveryQuery) (authority.EdgeDeliveryPage, error) {
+	a.deliveryCalls++
+	end := min(query.AfterSequence+int64(query.Limit), int64(len(a.deliveries)))
+	return authority.EdgeDeliveryPage{Deliveries: a.deliveries[query.AfterSequence:end], HighWatermark: int64(len(a.deliveries)), CompleteThrough: end}, nil
+}
+
+func (a *pageAuthority) ResolveCase(_ context.Context, caseID, _ string) (authority.CaseRecord, error) {
+	a.caseCalls++
+	return a.cases[caseID], nil
 }
 
 type verifierAuthority struct {

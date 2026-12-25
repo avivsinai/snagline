@@ -149,6 +149,13 @@ type GatewayClient interface {
 	Submit(context.Context, WorkloadIdentity, []byte) (CommitReceipt, error)
 }
 
+// CaseGateway also answers if the authority holds one exact case. An error means
+// that the answer is unknown.
+type CaseGateway interface {
+	GatewayClient
+	HasCase(ctx context.Context, caseID, commitment string) (bool, error)
+}
+
 // CaseSigner can create only a case envelope. It is not a generic signing
 // primitive and has no method for returning private key material.
 type CaseSigner interface {
@@ -178,7 +185,7 @@ type ServiceConfig struct {
 	AuthorKeyID    string
 	Signer         CaseSigner
 	Store          CaseStore
-	Gateway        GatewayClient
+	Gateway        CaseGateway
 	Clock          func() time.Time
 	EnvelopeTTL    time.Duration
 	NewID          func() (string, error)
@@ -191,7 +198,7 @@ type Service struct {
 	authorKeyID    string
 	signer         CaseSigner
 	store          CaseStore
-	gateway        GatewayClient
+	gateway        CaseGateway
 	clock          func() time.Time
 	ttl            time.Duration
 	newID          func() (string, error)
@@ -270,7 +277,7 @@ func (s *Service) OpenCase(ctx context.Context, request OpenCaseRequest) (CaseSu
 	if err := s.store.SavePendingCase(ctx, pending); err != nil {
 		return CaseSubmission{}, fmt.Errorf("edge: save pending case: %w", err)
 	}
-	return s.submitPending(ctx, pending)
+	return s.submitPending(ctx, pending, false)
 }
 
 func (s *Service) RetryCase(ctx context.Context, caseID string) (CaseSubmission, error) {
@@ -284,7 +291,13 @@ func (s *Service) RetryCase(ctx context.Context, caseID string) (CaseSubmission,
 	if !ok {
 		return CaseSubmission{}, ErrNotFound
 	}
-	result, err := s.submitPending(ctx, pending)
+	if pending.State == CaseStateRejected {
+		// The result of this resend can be unknown, so the case waits again.
+		if err := s.store.SavePendingCase(ctx, pending); err != nil {
+			return CaseSubmission{}, fmt.Errorf("edge: save pending case: %w", err)
+		}
+	}
+	result, err := s.submitPending(ctx, pending, pending.State != CaseStateAcceptedRemote)
 	if err != nil && pending.State == CaseStateAcceptedRemote {
 		// The stored receipt stands even when control no longer replays it.
 		return result, ErrAlreadyAccepted
@@ -292,13 +305,27 @@ func (s *Service) RetryCase(ctx context.Context, caseID string) (CaseSubmission,
 	return result, err
 }
 
-func (s *Service) submitPending(ctx context.Context, pending PendingCase) (CaseSubmission, error) {
+// submitPending records a rejection as definite only when no earlier submission
+// of the same bytes can have been accepted. Control judges a resent envelope,
+// for example its expiry, before it looks for an earlier commit, so with
+// confirmRejection the authority must first answer that it does not hold the case.
+func (s *Service) submitPending(ctx context.Context, pending PendingCase, confirmRejection bool) (CaseSubmission, error) {
 	result := CaseSubmission{EnvelopeID: pending.EnvelopeID, CaseID: pending.CaseID, Commitment: pending.Commitment}
 	receipt, err := s.gateway.Submit(ctx, WorkloadIdentity{
 		PrincipalID: s.principalID, EdgeID: s.edgeID, EdgeGeneration: s.edgeGeneration,
 	}, append([]byte(nil), pending.Raw...))
 	var rejected *RejectedError
 	if errors.As(err, &rejected) {
+		if confirmRejection {
+			held, readErr := s.gateway.HasCase(ctx, pending.CaseID, pending.Commitment)
+			if readErr != nil {
+				// %v keeps a refused read from looking like a rejected case.
+				return result, fmt.Errorf("%w: confirm rejection: %v", ErrCasePending, readErr)
+			}
+			if held {
+				return result, ErrAlreadyAccepted
+			}
+		}
 		if markErr := s.store.MarkCaseRejected(ctx, pending.CaseID, pending.EnvelopeID); markErr != nil {
 			return result, fmt.Errorf("%w: mark rejected case: %w", ErrCasePending, markErr)
 		}

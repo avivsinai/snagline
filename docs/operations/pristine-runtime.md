@@ -113,6 +113,11 @@ Order dependencies from authority outward:
    worker ID.
 4. Start each edge. It reconciles from PostgreSQL before binding its local Unix
    socket, so a bound private socket means startup reconciliation completed.
+   It needs the control service, but not JetStream: without JetStream it starts,
+   stays not ready, reconciles about every 30 seconds, and tries to connect again
+   after each pass. The log says if JetStream is unavailable or if it refused
+   the TLS or credential configuration. Missing or invalid local NATS files
+   still stop the edge at startup.
 5. Invoke `snagline-front` as a separate one-shot process under the matching
    dedicated edge service UID. That UID match is required by the edge's `0700`
    socket directory and `0600` socket. In `cli` mode it renders inert advice;
@@ -184,8 +189,8 @@ password or DSN.
 4. Restore into an isolated environment with the same intended PostgreSQL
    release/schema and no production NATS/Buzz credentials. Restore PostgreSQL
    first. Restore SQLite only to an empty `0700` directory owned by the exact
-   service UID, never over a live file. Start edges with JetStream disabled if
-   necessary: PostgreSQL reconciliation must rebuild the complete accepted
+   service UID, never over a live file. Edges can start without
+   JetStream: PostgreSQL reconciliation must rebuild the complete accepted
    delivery range for the retained edge generation.
 5. Before reconnecting production carriers, verify immutable authority facts:
    registry heads resolve to the recorded commitments; every accepted case and

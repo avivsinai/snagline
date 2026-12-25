@@ -312,10 +312,12 @@ Stable outcomes:
 - `200` acceptance or exact idempotent replay, returning the stable receipt;
 - `400` malformed or structurally invalid SSP;
 - `401/403` unauthenticated or unauthorized workload/key/route;
-- `404` unknown operation or unresolved resource;
+- `404` unknown operation or unresolved resource. For an exact case read, it
+  means that the case was never committed;
 - `409 semantic_conflict`, `already_finalized`, registry rollback, or
   equivocation;
-- `410` expired semantic input;
+- `410` expired semantic input. For an exact case read, it means that the
+  committed case is expired;
 - `413` request body exceeds the exact SSP body limit;
 - `422` valid envelope with a case/registry binding mismatch;
 - `503` authority unavailable, with no acceptance claim;
@@ -558,9 +560,11 @@ from PostgreSQL is optional and does not affect edge delivery.
 - Edge fails before commit: its encrypted pending spool keeps the exact bytes
   for an explicit `RetryCase`; no remote acceptance is claimed. A definite
   control rejection lets a new `OpenCase` replace them under the same case ID.
+  A rejected resend is definite only after an exact case read returns `404`,
+  because control judges expiry before it looks for an earlier commit.
 - PostgreSQL unavailable: admission returns unavailable and no commit receipt.
 - JetStream unavailable: semantic commits succeed; outbox rows remain pending
-  and edges reconcile through the authority API.
+  and edges, also newly started ones, reconcile through the authority API.
 - Outbox worker crashes after publish: duplicate delivery is harmless.
 - Edge crashes after local commit but before broker ACK: duplicate delivery is
   harmless.

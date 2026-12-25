@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avivsinai/snagline/internal/authority"
 	"github.com/avivsinai/snagline/internal/privatesqlite"
 	sqlcipher "github.com/omnilium/go-sqlcipher"
 	"golang.org/x/sys/unix"
@@ -355,6 +356,9 @@ type JournalDelivery struct {
 	EdgeGeneration   int64
 	Subject          string
 	Raw              []byte
+	// authorityRow is set only by AuthorityReconciler, which read this delivery
+	// from the authority itself. It stays nil for a broker message.
+	authorityRow *authority.EdgeDelivery
 }
 type Case struct {
 	CaseID, IssuerEdgeID, Domain, Summary, ContextManifest string

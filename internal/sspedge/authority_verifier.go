@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
@@ -37,6 +38,10 @@ type AuthorityVerifier struct {
 	tenant    string
 	authority ProjectionAuthority
 	trust     registry.Trust
+	// lastRegistry is the last record that passed verification. Its revision and
+	// commitment fix its content, but each use verifies it again at the emission
+	// time of the envelope.
+	lastRegistry atomic.Pointer[authority.RegistryRecord]
 }
 
 var _ Verifier = (*AuthorityVerifier)(nil)
@@ -76,9 +81,13 @@ func (v *AuthorityVerifier) Verify(ctx context.Context, delivery JournalDelivery
 		delivery.DeliverySeq <= 0 || len(delivery.Raw) == 0 {
 		return nil, Permanent("delivery_identity_mismatch", errors.New("sspedge: invalid delivery identity"))
 	}
-	authorityDelivery, err := v.resolveExactDelivery(ctx, delivery)
-	if err != nil {
-		return nil, err
+	authorityDelivery := delivery.authorityRow
+	if authorityDelivery == nil {
+		exact, err := v.resolveExactDelivery(ctx, delivery)
+		if err != nil {
+			return nil, err
+		}
+		authorityDelivery = &exact
 	}
 	header, err := ssp.ReadHeader(delivery.Raw)
 	if err != nil {
@@ -148,18 +157,23 @@ func (v *AuthorityVerifier) resolveRegistry(
 	header ssp.EnvelopeHeader,
 	at time.Time,
 ) (authority.RegistryRecord, registry.Registry, error) {
-	record, err := v.authority.ResolveRegistry(ctx, v.tenant, header.RegistryRevision, header.RegistryHash)
-	if err != nil {
-		if errors.Is(err, authority.ErrRegistryNotFound) {
-			return authority.RegistryRecord{}, registry.Registry{}, Permanent("registry_not_found", err)
+	record := v.lastRegistry.Load()
+	if record == nil || record.Revision != header.RegistryRevision || record.Commitment != header.RegistryHash {
+		fetched, err := v.authority.ResolveRegistry(ctx, v.tenant, header.RegistryRevision, header.RegistryHash)
+		if err != nil {
+			if errors.Is(err, authority.ErrRegistryNotFound) {
+				return authority.RegistryRecord{}, registry.Registry{}, Permanent("registry_not_found", err)
+			}
+			return authority.RegistryRecord{}, registry.Registry{}, Transient(fmt.Errorf("sspedge: resolve authority registry: %w", err))
 		}
-		return authority.RegistryRecord{}, registry.Registry{}, Transient(fmt.Errorf("sspedge: resolve authority registry: %w", err))
+		record = &fetched
 	}
-	snapshot, err := v.verifyRegistryRecord(record, header.RegistryRevision, header.RegistryHash, header.RoutingEpoch, at)
+	snapshot, err := v.verifyRegistryRecord(*record, header.RegistryRevision, header.RegistryHash, header.RoutingEpoch, at)
 	if err != nil {
 		return authority.RegistryRecord{}, registry.Registry{}, err
 	}
-	return record, snapshot, nil
+	v.lastRegistry.Store(record)
+	return *record, snapshot, nil
 }
 
 func (v *AuthorityVerifier) verifyRegistryRecord(

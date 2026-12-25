@@ -44,8 +44,10 @@ jobs:
             echo "::error::Release identifiers must use vX.Y.Z style tags. Got: ${tag}"
             exit 1
           }
-          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null 2>&1; then
-            echo "::error::Tag ${tag} already exists."
+          # A failed run can leave its tag behind, so a rerun accepts a tag on
+          # this exact commit.
+          if existing="$(git rev-parse -q --verify "refs/tags/${tag}^{commit}")" && [ "$existing" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag ${tag} already exists on another commit: ${existing}."
             exit 1
           fi
           {
@@ -76,27 +78,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.release_sha }}
-      # The v* tag ruleset lets only the release App create tags. Until the
-      # App is configured (vars.RELEASE_APP_CLIENT_ID), the job token is used.
-      - name: Mint release App token
-        id: release-app
-        if: vars.RELEASE_APP_CLIENT_ID != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-      - name: Create release tag after validation
-        shell: bash
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
-          GH_TOKEN: ${{ steps.release-app.outputs.token || github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$RELEASE_SHA" >/dev/null
-          # Later tag-validating steps (gh release create --verify-tag) need
-          # the local tag present.
-          git fetch --force --tags origin
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.10"
@@ -127,6 +108,11 @@ jobs:
         run: |
           go test -race -count=1 ./...
           go test -race -count=1 -tags=integration ./...
+      - name: Tag the release commit locally for GoReleaser
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+        run: git rev-parse -q --verify "refs/tags/${TAG}" || git tag "$TAG" "$RELEASE_SHA"
       - name: Build exact final archives without publishing
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -210,13 +196,40 @@ jobs:
               --output "release-images/snagline-${target}_${{ needs.prepare.outputs.tag }}_linux_amd64.docker.tar" \
               "$image"
           done
+      # The v* tag ruleset lets only the release App create tags. Until the
+      # App is configured (vars.RELEASE_APP_CLIENT_ID), the job token is used.
+      - name: Mint release App token
+        id: release-app
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      # The tag cannot be moved or deleted, so it is made only after every
+      # check and build passed.
+      - name: Create release tag
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
+          GH_TOKEN: ${{ steps.release-app.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          # The peeled line of an annotated tag comes last.
+          existing="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | tail -n1 | cut -f1)"
+          if [ -z "$existing" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="$RELEASE_SHA" >/dev/null
+          elif [ "$existing" != "$RELEASE_SHA" ]; then
+            echo "::error::Tag ${TAG} already exists on another commit: ${existing}."
+            exit 1
+          fi
       - name: Create hidden release candidate with exact assets
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           if gh release view "${{ needs.prepare.outputs.tag }}" >/dev/null 2>&1; then
-            echo "release already exists; refusing to overwrite it" >&2
+            echo "release already exists; refusing to overwrite it. If it is a draft from a failed run, delete the draft, keep the tag, and rerun this job" >&2
             exit 1
           fi
           {
