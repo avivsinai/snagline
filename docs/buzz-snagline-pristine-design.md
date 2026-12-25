@@ -317,8 +317,9 @@ Stable outcomes:
 - `409 semantic_conflict`, `already_finalized`, registry rollback, or
   equivocation;
 - `410` expired semantic input. For an exact case read, it means that the
-  committed case is expired. An edge that did not apply the case, or its advice,
-  before then records that delivery as rejected and continues;
+  committed case, or the registry that it names, is expired. An edge that did
+  not apply the case, or its advice, before then records that delivery as
+  rejected and continues;
 - `413` request body exceeds the exact SSP body limit;
 - `422` valid envelope with a case/registry binding mismatch;
 - `503` authority unavailable, with no acceptance claim;
@@ -586,9 +587,11 @@ from PostgreSQL is optional and does not affect edge delivery.
   exact-ID query and the event is absent. The count continues across a
   superseding event.
 - Buzz fails one event but still answers that it does not hold the event: the
-  projection is parked after 20 such failures over at least one hour. A longer
-  partial outage that fails every post parks about one waiting fact per hour,
-  and a parked projection is not posted after Buzz recovers.
+  projection is parked after 20 such failures, counted at most once every three
+  minutes (about one hour in total). Time in which Buzz answers no query, or the
+  projector does not run, does not count. A longer partial outage that fails
+  every post parks about one waiting fact per hour, and a parked projection is
+  not posted after Buzz recovers.
 - Buzz projection exhausts its retry budget: that disposable projection is
   parked with exact evidence, logged with its sequence and envelope ID, and
   counted as poisoned; the next run

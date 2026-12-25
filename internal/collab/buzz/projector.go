@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	stockBuzzMessageKind = 9
-	defaultMaxAttempts   = 20
-	minAbsentFailureTime = time.Hour
+	stockBuzzMessageKind  = 9
+	defaultMaxAttempts    = 20
+	absentFailureInterval = 3 * time.Minute
 )
 
 // FactSource is the projector's read-only PostgreSQL-authority view of
@@ -166,7 +166,7 @@ func (p *Projector) Project(ctx context.Context, limit int) (ProjectResult, erro
 				return ProjectResult{Processed: result.Processed, Published: result.Published, Lag: state.Lag}, saveErr
 			}
 			if state.Records[record.Sequence].Status == StatusPoison {
-				log.Printf("snagline-buzz-projector: ERROR: parked record %d (envelope %s); it is not posted to Buzz", record.Sequence, record.EnvelopeID)
+				log.Printf("snagline-buzz-projector: ERROR: parked record %d (envelope %q); it is not posted to Buzz", record.Sequence, record.EnvelopeID)
 			}
 			return ProjectResult{Processed: result.Processed, Published: result.Published, Lag: state.Lag}, err
 		}
@@ -268,10 +268,10 @@ func (p *Projector) supersedeExpiredAbsent(ctx context.Context, state *State, re
 		Wire: append([]byte(nil), prepared.Wire...), Status: StatusPrepared,
 		// The publish horizon is shorter than the retry budget: a refused
 		// record that restarted its count here would never be parked.
-		Attempts:           current.Attempts,
-		AbsentFailures:     current.AbsentFailures,
-		FirstAbsentFailure: current.FirstAbsentFailure,
-		Superseded:         history,
+		Attempts:          current.Attempts,
+		AbsentFailures:    current.AbsentFailures,
+		LastAbsentFailure: current.LastAbsentFailure,
+		Superseded:        history,
 	}
 	state.Records[record.Sequence] = replacement
 	if card.Family == ssp.FamilyCase {

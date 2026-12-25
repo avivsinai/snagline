@@ -624,6 +624,30 @@ func TestProjectorParksEventThatAlwaysFailsAndPublishesLaterCases(t *testing.T) 
 	}
 }
 
+func TestProjectorPublishesEveryCaseAfterPartialThenFullRelayOutage(t *testing.T) {
+	failedAfterRecovery := false
+	state := projectThroughStockRelay(t, 90*time.Minute, func(elapsed time.Duration, path string, _ []byte) (int, string) {
+		switch {
+		case elapsed < 20*time.Minute && path == "/events":
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		case elapsed >= 20*time.Minute && elapsed < 85*time.Minute:
+			return http.StatusServiceUnavailable, `{"error":"unavailable"}`
+		case elapsed >= 85*time.Minute && path == "/events" && !failedAfterRecovery:
+			failedAfterRecovery = true
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		}
+		return 0, ""
+	})
+	if !failedAfterRecovery {
+		t.Fatal("no post failed after the relay recovered")
+	}
+	for sequence := uint64(1); sequence <= 3; sequence++ {
+		if got := state.Records[sequence].Status; got != StatusPublished {
+			t.Errorf("case %d after the relay recovered = %q, want %q", sequence, got, StatusPublished)
+		}
+	}
+}
+
 // projectThroughStockRelay runs the projector and the stock relay client over
 // three cases on a simulated clock, with the poll and backoff intervals of the
 // example configuration. fault answers a request when its status is not zero;

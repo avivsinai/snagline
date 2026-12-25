@@ -26,9 +26,10 @@ type Delivery struct {
 	LastError   string
 	Superseded  []SupersededProjection
 	// AbsentFailures counts the failed publishes that errPublishAbsent
-	// describes, since FirstAbsentFailure.
-	AbsentFailures     int
-	FirstAbsentFailure time.Time
+	// describes, at most one per absentFailureInterval. LastAbsentFailure is
+	// the time of the last counted one.
+	AbsentFailures    int
+	LastAbsentFailure time.Time
 }
 
 // SupersededProjection retains immutable evidence for an event that stock
@@ -144,15 +145,17 @@ func (s *State) recordFailure(sequence uint64, err error, maxAttempts int) {
 }
 
 // recordAbsentFailure parks a record whose publish keeps failing while the
-// relay answers queries. The minimum time keeps the record through a short
-// partial outage, which fails every record in the same way.
+// relay answers queries. The interval keeps the record through a short partial
+// outage, which fails every record in the same way. Time in which the relay
+// answers no query, or the projector does not run, adds no failures.
 func (s *State) recordAbsentFailure(sequence uint64, now time.Time, maxAttempts int) {
 	delivery := s.Records[sequence]
-	if delivery.AbsentFailures == 0 {
-		delivery.FirstAbsentFailure = now
+	if now.Sub(delivery.LastAbsentFailure) < absentFailureInterval {
+		return
 	}
+	delivery.LastAbsentFailure = now
 	delivery.AbsentFailures++
-	if delivery.AbsentFailures >= maxAttempts && now.Sub(delivery.FirstAbsentFailure) >= minAbsentFailureTime {
+	if delivery.AbsentFailures >= maxAttempts {
 		delivery.Status = StatusPoison
 	}
 	s.Records[sequence] = delivery
