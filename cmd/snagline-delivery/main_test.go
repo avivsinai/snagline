@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 )
 
@@ -134,6 +136,21 @@ func TestRunLoopKeepsPollingAfterReleasedDeliveryFailure(t *testing.T) {
 	}
 	if runs != 2 {
 		t.Fatalf("runLoop() calls = %d, want 2", runs)
+	}
+}
+
+func TestRunLoopStopsWhenNATSClosedTheConnection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runs := 0
+	err := runLoop(ctx, time.Millisecond, func(context.Context) error {
+		if runs++; runs == 2 {
+			cancel()
+		}
+		return fmt.Errorf("publish outbox item: %w", nats.ErrConnectionClosed)
+	})
+	if err == nil || runs != 1 {
+		t.Fatalf("runLoop() on a closed connection = %v after %d runs, want an error after 1", err, runs)
 	}
 }
 

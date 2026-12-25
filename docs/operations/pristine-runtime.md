@@ -234,7 +234,10 @@ new key.
    Do not edit or copy a live SQLite file.
 5. **NATS credential:** provision a new scoped credential, overlap only long
    enough to verify TLS connection and bounded delivery, then revoke the old
-   credential. PostgreSQL remains authoritative throughout an outage.
+   credential. When the broker refuses the old credential, an edge reads its
+   credential file again and connects, but `snagline-delivery` exits with
+   status 1: run it under a supervisor that restarts it. PostgreSQL remains
+   authoritative throughout an outage.
 6. **Buzz identity:** create a distinct replacement Nostr key and have the
    declared human operator issue a new file-backed NIP-OA auth tag. Update the
    official open-channel projector/ACP allowlists and the external dispatcher
