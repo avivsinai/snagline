@@ -267,10 +267,11 @@ func reconcileEdge(ctx context.Context, pull *sspedge.JetStreamPullConsumer) err
 }
 
 // reconcileAuthoritativeEdge starts from the durable local cursor, not the
-// broker cursor. It intentionally puts the projection into the existing
-// reconciliation state before constructing a fresh consumer so the exact
-// PostgreSQL range is verified and committed even when JetStream is healthy
-// but has no retained wake for this edge.
+// broker cursor. An active edge that already holds everything through the
+// authority's high watermark stays active and writes nothing. Otherwise it puts
+// the projection into the existing reconciliation state before constructing a
+// fresh consumer so the exact PostgreSQL range is verified and committed even
+// when JetStream is healthy but has no retained wake for this edge.
 func reconcileAuthoritativeEdge(ctx context.Context, db *sspedge.DB, verifier sspedge.Verifier, identity sspedge.EdgeIdentity, reconciler sspedge.Reconciler, now time.Time) error {
 	if db == nil || verifier == nil || reconciler == nil || now.IsZero() {
 		return errors.New("invalid authority reconciliation dependencies")
@@ -278,6 +279,15 @@ func reconcileAuthoritativeEdge(ctx context.Context, db *sspedge.DB, verifier ss
 	state, err := db.DeliveryState(ctx, identity)
 	if err != nil {
 		return err
+	}
+	if state.Mode == sspedge.DeliveryModeActive {
+		batch, err := reconciler.FetchAfter(ctx, identity, state.LastContiguousSeq)
+		if err != nil {
+			return err
+		}
+		if batch.HighWatermark == state.LastContiguousSeq && state.HighWatermark == state.LastContiguousSeq {
+			return nil
+		}
 	}
 	if err := db.RequireReconciliation(ctx, identity, state.HighWatermark, "authoritative_reconciliation", now); err != nil {
 		return err

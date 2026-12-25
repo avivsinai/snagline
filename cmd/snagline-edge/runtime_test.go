@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,6 +101,42 @@ func TestReconcileAuthoritativeBeforeServingCatchesUpFreshEdgeWithoutJetStream(t
 	}
 }
 
+func TestIdleReconciliationKeepsTheEdgeActive(t *testing.T) {
+	ctx := context.Background()
+	id := sspedge.EdgeIdentity{TenantID: "tenant-a", EdgeID: "edge-a", Generation: 1}
+	db := openEdgeRuntimeTestDB(t)
+	mode := func() sspedge.DeliveryMode {
+		state, err := db.DeliveryState(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Mode
+	}
+	var during sspedge.DeliveryMode
+	var controlErr error
+	reconciler, err := sspedge.NewAuthorityReconciler(deliverySourceFunc(func() (authority.EdgeDeliveryPage, error) {
+		during = mode()
+		return authority.EdgeDeliveryPage{}, controlErr
+	}), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reconcileAuthoritativeEdge(ctx, db, edgeRuntimeVerifyFunc(nil), id, reconciler, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if during != sspedge.DeliveryModeActive {
+		t.Fatalf("mode during an idle authority request = %q, want active", during)
+	}
+	controlErr = errors.New("control unavailable")
+	if err := reconcileAuthoritativeEdge(ctx, db, edgeRuntimeVerifyFunc(nil), id, reconciler, time.Now()); !errors.Is(err, controlErr) {
+		t.Fatalf("reconcile during a control outage = %v", err)
+	}
+	if after := mode(); after != sspedge.DeliveryModeActive {
+		t.Fatalf("mode after a failed authority request = %q, want active", after)
+	}
+}
+
 func TestEdgeAuthorityReadinessUsesBoundedReadWithoutClaimingCompletion(t *testing.T) {
 	ctx := context.Background()
 	id := sspedge.EdgeIdentity{TenantID: "tenant-a", EdgeID: "edge-a", Generation: 1}
@@ -190,6 +227,12 @@ func (s authorityDeliverySource) ListEdgeDeliveries(_ context.Context, query aut
 		return s.page, nil
 	}
 	return authority.EdgeDeliveryPage{HighWatermark: s.page.HighWatermark, CompleteThrough: s.page.HighWatermark}, nil
+}
+
+type deliverySourceFunc func() (authority.EdgeDeliveryPage, error)
+
+func (f deliverySourceFunc) ListEdgeDeliveries(context.Context, authority.EdgeDeliveryQuery) (authority.EdgeDeliveryPage, error) {
+	return f()
 }
 
 func openEdgeRuntimeTestDB(t *testing.T) *sspedge.DB {
