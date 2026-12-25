@@ -377,7 +377,8 @@ database delivery sequence for its own generation.
 ### Reconciliation
 
 On startup, periodically, after consumer recreation, or whenever it observes a
-delivery-sequence gap, an edge calls `GET /v1/edge-deliveries` from its last
+delivery-sequence gap, an edge calls
+`GET /v1/edges/{edge_id}/generations/{generation}/deliveries` from its last
 contiguous database sequence. The response includes a high watermark and a
 complete-through boundary.
 
