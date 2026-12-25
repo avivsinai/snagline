@@ -157,7 +157,7 @@ func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 	if err := reconcileAuthoritativeEdge(ctx, db, verifier, identity, reconciler, time.Now().UTC()); err != nil {
 		return errors.New("startup authority reconciliation unavailable")
 	}
-	// live holds the connection only while its consumer is in use.
+	// live is nil until the connection and its consumer both work.
 	var live atomic.Pointer[securetransport.NATSConnection]
 	defer func() { _ = live.Load().Close() }()
 	connect := func(ctx context.Context) (*sspedge.JetStreamPullConsumer, error) {
