@@ -587,7 +587,8 @@ from PostgreSQL is optional and does not affect edge delivery.
   superseding event.
 - Buzz fails one event but still answers that it does not hold the event: the
   projection is parked after 20 such failures over at least one hour. A longer
-  partial outage that fails every post parks about one waiting fact per hour.
+  partial outage that fails every post parks about one waiting fact per hour,
+  and a parked projection is not posted after Buzz recovers.
 - Buzz projection exhausts its retry budget: that disposable projection is
   parked with exact evidence, logged with its sequence and envelope ID, and
   counted as poisoned; the next run

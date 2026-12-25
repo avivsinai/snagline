@@ -191,7 +191,9 @@ password or DSN.
    first. Restore SQLite only to an empty `0700` directory owned by the exact
    service UID, never over a live file. Edges can start without
    JetStream: PostgreSQL reconciliation must rebuild the complete accepted
-   delivery range for the retained edge generation.
+   delivery range for the retained edge generation. Deliveries of cases that
+   expired since the backup are recorded as rejected, and the edge logs
+   `case_expired` for each.
 5. Before reconnecting production carriers, verify immutable authority facts:
    registry heads resolve to the recorded commitments; every accepted case and
    advice has its stored exact bytes/commitment; at most one advice exists per
