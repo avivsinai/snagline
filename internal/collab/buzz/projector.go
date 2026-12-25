@@ -189,7 +189,7 @@ func (p *Projector) projectRecord(ctx context.Context, state *State, record Comm
 		state.Records[record.Sequence] = entry
 	}
 	// A record becomes a durable parked projection after exhausting its retry
-	// budget, which a relay outage does not use. The next run advances past
+	// budget, which a full relay outage does not use. The next run advances past
 	// that disposable projection while retaining its exact evidence and error
 	// for operators. PostgreSQL facts and edge delivery are unaffected.
 	if entry.Status == StatusPoison {

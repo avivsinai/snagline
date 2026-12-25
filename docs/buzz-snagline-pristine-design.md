@@ -353,7 +353,8 @@ Carrier `MaxAge` is not semantic expiry. Control admission verifies the signed
 bound case after that case's signed expiry. Once accepted, an edge delivery is
 a historical authority fact: live and reconciled paths re-verify its exact
 bytes and signature at the signed emission time rather than treating delivery
-time as a new admission. Broker retention can delay or remove a wake-up, but it
+time as a new admission. The exact case read is the exception: control answers
+`410` after the case expires, and the edge then rejects the delivery. Broker retention can delay or remove a wake-up, but it
 cannot extend admission or delete the PostgreSQL authority record.
 
 An outbox worker claims committed rows with a lease, publishes with a
