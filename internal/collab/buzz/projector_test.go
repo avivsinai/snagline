@@ -610,6 +610,20 @@ func TestProjectorParksRefusedEventAndPublishesLaterCases(t *testing.T) {
 	}
 }
 
+func TestProjectorParksEventThatAlwaysFailsAndPublishesLaterCases(t *testing.T) {
+	state := projectThroughStockRelay(t, 3*time.Hour, func(_ time.Duration, path string, body []byte) (int, string) {
+		if path == "/events" && bytes.Contains(body, []byte("case-1")) {
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		}
+		return 0, ""
+	})
+	for sequence, want := range map[uint64]DeliveryStatus{1: StatusPoison, 2: StatusPublished, 3: StatusPublished} {
+		if got := state.Records[sequence].Status; got != want {
+			t.Errorf("case %d = %q, want %q", sequence, got, want)
+		}
+	}
+}
+
 // projectThroughStockRelay runs the projector and the stock relay client over
 // three cases on a simulated clock, with the poll and backoff intervals of the
 // example configuration. fault answers a request when its status is not zero;

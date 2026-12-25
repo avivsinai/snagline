@@ -456,8 +456,8 @@ The projector:
 - retries the identical event bytes and records root/reply mappings, lag, and
   poison state;
 - parks a projection after its bounded retry budget while retaining the exact
-  wire and error, then advances to independent committed facts; a Buzz outage
-  does not use the budget;
+  wire and error, then advances to independent committed facts; an outage in
+  which Buzz answers no query does not use the budget;
 - reconciles its checkpoint from PostgreSQL after loss or broker retention.
 
 Projector state is an AES-GCM-encrypted SQLite blob in a descriptor-validated,
@@ -578,13 +578,18 @@ from PostgreSQL is optional and does not affect edge delivery.
 - Buzz unavailable: edge delivery continues. The projector retries identical
   prepared bytes while their outcome may be ambiguous; after expiry, an
   authenticated channel-scoped absent result permits a persisted superseding
-  event while retaining the original evidence. An outage of any length does not
-  use the retry budget, so waiting facts stay pending until Buzz recovers.
+  event while retaining the original evidence. An outage of any length in which
+  Buzz answers no query does not use the retry budget, so waiting facts stay
+  pending until Buzz recovers.
 - Buzz refuses one event: a refusal counts only when the relay also answers the
   exact-ID query and the event is absent. The count continues across a
   superseding event.
+- Buzz fails one event but still answers that it does not hold the event: the
+  projection is parked after 20 such failures over at least one hour. A longer
+  partial outage that fails every post parks about one waiting fact per hour.
 - Buzz projection exhausts its retry budget: that disposable projection is
-  parked with exact evidence and remains visible as poisoned; the next run
+  parked with exact evidence, logged with its sequence and envelope ID, and
+  counted as poisoned; the next run
   advances past it so independent facts are not globally blocked.
 - Same semantic ID with different commitment: PostgreSQL rejects it before any
   outbox row exists.

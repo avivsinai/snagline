@@ -47,6 +47,7 @@ var (
 	ErrPublishConflict       = errors.New("collab buzz: resolved event conflicts with prepared wire")
 	ErrPreparedExpiredAbsent = errors.New("collab buzz: prepared event expired and is absent")
 	errPublishRefused        = errors.New("collab buzz: relay refused the event")
+	errPublishAbsent         = errors.New("collab buzz: relay answered that it does not hold the event")
 	errNIP98Sign             = errors.New("collab buzz: NIP-98 signing failed")
 	errPublishWindowClosed   = errors.New("collab buzz: immutable event publish window closed")
 	errStockResponseTooLarge = errors.New("collab buzz: relay response exceeds size limit")
@@ -417,7 +418,7 @@ func (c *StockRelayClient) reconcilePublish(ctx context.Context, prepared nostrE
 			return publishErr
 		}
 		if publishErr != nil {
-			return fmt.Errorf("%w: %v", ErrPublishOutcomeUnknown, publishErr)
+			return fmt.Errorf("%w: %w: %v", ErrPublishOutcomeUnknown, errPublishAbsent, publishErr)
 		}
 		return ErrPublishOutcomeUnknown
 	}
