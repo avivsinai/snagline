@@ -91,12 +91,51 @@ type NATSConnection struct {
 	once    sync.Once
 }
 
-func ConnectNATS(config NATSConfig) (*NATSConnection, error) {
+// CheckNATS reports if the local NATS configuration can be used. It does not
+// connect.
+func CheckNATS(config NATSConfig) error {
+	_, keyPair, _, err := loadNATS(config)
+	if err == nil {
+		keyPair.Wipe()
+	}
+	return err
+}
+
+// loadNATS returns the user JWT, its signing key and the root CAs. The caller
+// must wipe the key.
+func loadNATS(config NATSConfig) (string, nkeys.KeyPair, *x509.CertPool, error) {
 	endpoint, err := url.Parse(config.URL)
 	if err != nil || endpoint.Scheme != "tls" || endpoint.Host == "" || endpoint.User != nil ||
 		(endpoint.Path != "" && endpoint.Path != "/") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return nil, errors.New("securetransport: root tls NATS URL is required")
+		return "", nil, nil, errors.New("securetransport: root tls NATS URL is required")
 	}
+	rawCredentials, err := securefile.ReadPrivateBounded(config.CredentialsFile, maxCredentialBytes)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	defer clear(rawCredentials)
+	userJWT, err := nkeys.ParseDecoratedJWT(rawCredentials)
+	if err != nil || strings.Count(userJWT, ".") != 2 {
+		return "", nil, nil, errors.New("securetransport: invalid NATS user credentials")
+	}
+	keyPair, err := nkeys.ParseDecoratedUserNKey(rawCredentials)
+	if err != nil {
+		return "", nil, nil, errors.New("securetransport: invalid NATS user credentials")
+	}
+	rootPEM, err := securefile.ReadRegularBounded(config.RootCAFile, maxPEMBytes)
+	if err != nil {
+		keyPair.Wipe()
+		return "", nil, nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(rootPEM) {
+		keyPair.Wipe()
+		return "", nil, nil, errors.New("securetransport: invalid NATS root CA")
+	}
+	return userJWT, keyPair, roots, nil
+}
+
+func ConnectNATS(config NATSConfig) (*NATSConnection, error) {
 	timeout := config.Timeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
@@ -104,28 +143,9 @@ func ConnectNATS(config NATSConfig) (*NATSConnection, error) {
 	if timeout <= 0 || timeout > time.Minute {
 		return nil, errors.New("securetransport: NATS timeout must be within one minute")
 	}
-	rawCredentials, err := securefile.ReadPrivateBounded(config.CredentialsFile, maxCredentialBytes)
+	userJWT, keyPair, roots, err := loadNATS(config)
 	if err != nil {
 		return nil, err
-	}
-	defer clear(rawCredentials)
-	userJWT, err := nkeys.ParseDecoratedJWT(rawCredentials)
-	if err != nil || strings.Count(userJWT, ".") != 2 {
-		return nil, errors.New("securetransport: invalid NATS user credentials")
-	}
-	keyPair, err := nkeys.ParseDecoratedUserNKey(rawCredentials)
-	if err != nil {
-		return nil, errors.New("securetransport: invalid NATS user credentials")
-	}
-	rootPEM, err := securefile.ReadRegularBounded(config.RootCAFile, maxPEMBytes)
-	if err != nil {
-		keyPair.Wipe()
-		return nil, err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(rootPEM) {
-		keyPair.Wipe()
-		return nil, errors.New("securetransport: invalid NATS root CA")
 	}
 	auth := nats.UserJWT(
 		func() (string, error) { return userJWT, nil },

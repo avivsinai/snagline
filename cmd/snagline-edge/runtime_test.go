@@ -189,6 +189,29 @@ func TestRunEdgeConsumerWaitsBetweenFailedFetches(t *testing.T) {
 	})
 }
 
+func TestEdgeReconcilesWhileJetStreamIsDownThenGoesLive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var events []string
+		connect := func(context.Context) (*sspedge.JetStreamPullConsumer, error) {
+			if len(events) == 4 {
+				events = append(events, "live")
+				return nil, nil // a nil consumer ends the live loop at once
+			}
+			events = append(events, "refused")
+			return nil, nats.ErrNoServers
+		}
+		runEdgeDelivery(ctx, connect, func(context.Context) error {
+			events = append(events, "reconciled")
+			return nil
+		})
+		if got := strings.Join(events, " "); got != "refused reconciled refused reconciled live" {
+			t.Fatalf("delivery without JetStream = %q", got)
+		}
+	})
+}
+
 type closedCarrierJetStream struct {
 	jetstream.JetStream
 	consumer jetstream.Consumer

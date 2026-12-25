@@ -146,7 +146,8 @@ responses deliberately do not disclose dependency topology or credentials.
   cycle is itself bounded by the configured lease.
 - Edge readiness checks a connected JetStream carrier and makes a bounded,
   read-only authority delivery query while confirming local delivery state is
-  active. It does not mutate delivery state or claim global completion.
+  active. It does not mutate delivery state or claim global completion. An edge
+  without JetStream runs and delivers by reconciliation, but is not ready.
 - Dispatcher exits after one result. Its JSON result is the invocation outcome;
   it is not a daemon health signal.
 - Front exits after it renders locally or sends passive AMQ displays. Its exit

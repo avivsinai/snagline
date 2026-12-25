@@ -564,7 +564,7 @@ from PostgreSQL is optional and does not affect edge delivery.
   because control judges expiry before it looks for an earlier commit.
 - PostgreSQL unavailable: admission returns unavailable and no commit receipt.
 - JetStream unavailable: semantic commits succeed; outbox rows remain pending
-  and edges reconcile through the authority API.
+  and edges, also newly started ones, reconcile through the authority API.
 - Outbox worker crashes after publish: duplicate delivery is harmless.
 - Edge crashes after local commit but before broker ACK: duplicate delivery is
   harmless.

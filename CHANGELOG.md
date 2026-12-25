@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `snagline-edge` catches up after downtime with about a third of the control requests: it verifies each delivery from the page that it already read, and fetches a registry once instead of once per delivery.
 - An idle `snagline-edge` stays ready. Before, each 30-second authority check marked it as not reconciled and wrote to its database twice, and a slow or failed control request left it not ready until a later check.
 - A late `retry` no longer reports `case_rejected` for a case that the authority accepted when the first answer was lost. The edge asks the authority first, so a new `open` cannot sign a second case under the same ID.
+- `snagline-edge` starts without JetStream. It serves its local API, delivers by authority reconciliation every 30 seconds, and connects in the background. `/readyz` stays `not_ready` until live delivery works, and the log says if JetStream refused the TLS or credential configuration. Before, a broker outage stopped the edge at startup.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
 - `claude plugin update` now delivers changes to the Snagline skill. Before, a fixed version in `.claude-plugin/plugin.json` made each later version look already installed.
 

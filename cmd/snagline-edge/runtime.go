@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
@@ -129,13 +130,11 @@ func buildEdgeCore(ctx context.Context, config edgeRuntimeConfig) (*edge.Service
 	return service, db, client, nil
 }
 
-func connectEdgeNATS(config edgeRuntimeConfig) (*securetransport.NATSConnection, error) {
-	return securetransport.ConnectNATS(securetransport.NATSConfig{URL: config.NATSURL, CredentialsFile: config.NATSCredentialsFile, RootCAFile: config.NATSCAFile, Timeout: 10 * time.Second})
-}
-
-// runEdge keeps the local API and JetStream pull loop tied to one cancellation
+// runEdge keeps the local API and the delivery loop tied to one cancellation
 // context. It completes any persisted reconciliation before binding the local
 // API, so local callers never observe an edge advertised as ready mid-repair.
+// It does not wait for JetStream, which only makes delivery faster; only an
+// unusable local NATS configuration stops the edge.
 func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 	service, db, client, err := buildEdgeCore(ctx, config)
 	if err != nil {
@@ -146,14 +145,9 @@ func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 	if err != nil {
 		return err
 	}
-	nc, err := connectEdgeNATS(config)
-	if err != nil {
-		return errors.New("secure JetStream unavailable")
-	}
-	defer nc.Close()
-	js, err := jetstream.New(nc.Conn)
-	if err != nil {
-		return errors.New("secure JetStream unavailable")
+	natsConfig := securetransport.NATSConfig{URL: config.NATSURL, CredentialsFile: config.NATSCredentialsFile, RootCAFile: config.NATSCAFile, Timeout: 10 * time.Second}
+	if err := securetransport.CheckNATS(natsConfig); err != nil {
+		return errors.New("NATS credentials or root CA unavailable")
 	}
 	identity := sspedge.EdgeIdentity{TenantID: config.Tenant, EdgeID: config.EdgeID, Generation: config.EdgeGeneration}
 	reconciler, err := sspedge.NewAuthorityReconciler(client, 100)
@@ -163,18 +157,25 @@ func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 	if err := reconcileAuthoritativeEdge(ctx, db, verifier, identity, reconciler, time.Now().UTC()); err != nil {
 		return errors.New("startup authority reconciliation unavailable")
 	}
-	handler, err := sspedge.NewJournalConsumer(db, verifier, identity, reconciler)
-	if err != nil {
-		return errors.New("journal consumer unavailable")
-	}
-	durable := fmt.Sprintf("edge-%s-g%d", deliverystream.RoutingToken(config.EdgeID)[:32], config.EdgeGeneration)
-	pull, err := sspedge.NewJetStreamPullConsumer(ctx, sspedge.JetStreamPullConfig{JetStream: js, Request: deliverystream.ConsumerRequest{Durable: durable, Destination: deliverystream.DestinationEdge, TenantID: config.Tenant, EdgeID: config.EdgeID, EdgeGeneration: uint64(config.EdgeGeneration)}, Handler: handler})
-	if err != nil {
-		return errors.New("secure JetStream consumer unavailable")
+	// live holds the connection only while its consumer is in use.
+	var live atomic.Pointer[securetransport.NATSConnection]
+	defer func() { _ = live.Load().Close() }()
+	connect := func(ctx context.Context) (*sspedge.JetStreamPullConsumer, error) {
+		nc, err := securetransport.ConnectNATS(natsConfig)
+		if err != nil {
+			return nil, err
+		}
+		pull, err := newEdgePullConsumer(ctx, nc.Conn, db, verifier, identity, reconciler)
+		if err != nil {
+			_ = nc.Close()
+			return nil, err
+		}
+		live.Store(nc)
+		return pull, nil
 	}
 	tracker := runtimeops.NewTracker()
 	ops, err := runtimeops.Start(ctx, config.OpsSocket, runtimeops.HandlerConfig{Role: "edge", Tracker: tracker, Ready: func(ctx context.Context) error {
-		if nc.Conn == nil || nc.Conn.Status() != nats.CONNECTED {
+		if nc := live.Load(); nc == nil || nc.Conn.Status() != nats.CONNECTED {
 			return errors.New("edge JetStream unavailable")
 		}
 		return edgeAuthorityReadReady(ctx, db, identity, reconciler)
@@ -184,10 +185,57 @@ func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 	}
 	defer ops.Close()
 	tracker.MarkInitialized()
-	go runEdgeConsumer(ctx, pull, func(ctx context.Context) error {
+	go runEdgeDelivery(ctx, connect, func(ctx context.Context) error {
 		return reconcileAuthoritativeEdge(ctx, db, verifier, identity, reconciler, time.Now().UTC())
 	})
 	return serveEdgeSocket(ctx, config.Socket, edgeLocalAPI{Service: service, db: db})
+}
+
+func newEdgePullConsumer(ctx context.Context, conn *nats.Conn, db *sspedge.DB, verifier sspedge.Verifier, identity sspedge.EdgeIdentity, reconciler sspedge.Reconciler) (*sspedge.JetStreamPullConsumer, error) {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return nil, err
+	}
+	handler, err := sspedge.NewJournalConsumer(db, verifier, identity, reconciler)
+	if err != nil {
+		return nil, err
+	}
+	durable := fmt.Sprintf("edge-%s-g%d", deliverystream.RoutingToken(identity.EdgeID)[:32], identity.Generation)
+	return sspedge.NewJetStreamPullConsumer(ctx, sspedge.JetStreamPullConfig{JetStream: js, Request: deliverystream.ConsumerRequest{Durable: durable, Destination: deliverystream.DestinationEdge, TenantID: identity.TenantID, EdgeID: identity.EdgeID, EdgeGeneration: uint64(identity.Generation)}, Handler: handler})
+}
+
+// runEdgeDelivery delivers by authority reconciliation until connect succeeds,
+// then hands over to the live loop, which reconciles too. One goroutine does
+// both, so that they never apply deliveries at the same time.
+func runEdgeDelivery(ctx context.Context, connect func(context.Context) (*sspedge.JetStreamPullConsumer, error), reconcile func(context.Context) error) {
+	for {
+		pull, err := connect(ctx)
+		if err == nil {
+			runEdgeConsumer(ctx, pull, reconcile)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("snagline-edge: %s; live delivery is off, authority reconciliation continues", edgeConnectFailure(err))
+		if !waitEdge(ctx, edgeAuthorityReconcileInterval) {
+			return
+		}
+		if err := reconcile(ctx); err != nil && ctx.Err() == nil {
+			log.Print("snagline-edge: periodic authority reconciliation retrying")
+		}
+	}
+}
+
+// edgeConnectFailure separates a configuration that an operator must fix from
+// an outage that ends by itself, without logging broker details.
+func edgeConnectFailure(err error) string {
+	for _, refusal := range []error{nats.ErrTLS, nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired} {
+		if errors.Is(err, refusal) {
+			return "JetStream refused the TLS or credential configuration"
+		}
+	}
+	return "JetStream is unavailable"
 }
 
 // edgeAuthorityReadReady deliberately performs only the bounded, read-only
@@ -354,8 +402,10 @@ func runEdgeConsumer(ctx context.Context, pull *sspedge.JetStreamPullConsumer, p
 	}
 }
 
-func waitEdgeRetry(ctx context.Context) bool {
-	timer := time.NewTimer(time.Second)
+func waitEdgeRetry(ctx context.Context) bool { return waitEdge(ctx, time.Second) }
+
+func waitEdge(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
