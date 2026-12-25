@@ -317,7 +317,8 @@ Stable outcomes:
 - `409 semantic_conflict`, `already_finalized`, registry rollback, or
   equivocation;
 - `410` expired semantic input. For an exact case read, it means that the
-  committed case is expired;
+  committed case is expired. An edge that did not apply the case, or its advice,
+  before then records that delivery as rejected and continues;
 - `413` request body exceeds the exact SSP body limit;
 - `422` valid envelope with a case/registry binding mismatch;
 - `503` authority unavailable, with no acceptance claim;

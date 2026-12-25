@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
 - A failed release run no longer uses up its version. The workflow creates the remote tag only after all tests and builds pass, and a rerun accepts a tag that is already on the release commit.
 - `snagline-edge` logs that JetStream refused the TLS configuration when the broker offers no TLS. Before, it reported this configuration fault as an outage.
+- One expired case no longer blocks `snagline-edge`. The edge records the delivery, and advice for that case, as rejected with the reason `case_expired`, writes its sequence to the log, and continues. Before, reconciliation stopped at that delivery on each try, and a restarted edge did not start.
 - `claude plugin update` now delivers changes to the Snagline skill. Before, a fixed version in `.claude-plugin/plugin.json` made each later version look already installed.
 
 ### Changed
