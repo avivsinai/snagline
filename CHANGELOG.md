@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `snagline-edge` catches up after downtime with about a third of the control requests: it verifies each delivery from the page that it already read, and fetches a registry once instead of once per delivery.
 - An idle `snagline-edge` stays ready. Before, each 30-second authority check marked it as not reconciled and wrote to its database twice, and a slow or failed control request left it not ready until a later check.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
+- `claude plugin update` now delivers changes to the Snagline skill. Before, a fixed version in `.claude-plugin/plugin.json` made each later version look already installed.
 
 ### Changed
 - The edge local API no longer answers every failed open with `422 case_rejected`. It uses `503 case_pending`, `409 already_pending`, `409 already_accepted`, `422 case_not_saved`, and `422 case_rejected` with a `reason` only for a control rejection. The retry route uses the same codes in place of `retry_rejected`.
