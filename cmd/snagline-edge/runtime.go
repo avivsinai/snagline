@@ -230,7 +230,7 @@ func runEdgeDelivery(ctx context.Context, connect func(context.Context) (*sspedg
 // edgeConnectFailure separates a configuration that an operator must fix from
 // an outage that ends by itself, without logging broker details.
 func edgeConnectFailure(err error) string {
-	for _, refusal := range []error{nats.ErrTLS, nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired} {
+	for _, refusal := range []error{nats.ErrTLS, nats.ErrSecureConnWanted, nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired} {
 		if errors.Is(err, refusal) {
 			return "JetStream refused the TLS or credential configuration"
 		}

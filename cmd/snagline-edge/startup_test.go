@@ -29,6 +29,7 @@ import (
 func TestEdgeStartsAndReportsWhyLiveDeliveryIsDown(t *testing.T) {
 	control := idleControl(t)
 	broker := startBroker(t, control, natsserver.Options{Username: "other", Password: "other"})
+	plaintext := startBroker(t, nil, natsserver.Options{})
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +39,7 @@ func TestEdgeStartsAndReportsWhyLiveDeliveryIsDown(t *testing.T) {
 	for _, test := range []struct{ name, url, wantLog string }{
 		{"broker down", "tls://" + closed.Addr().String(), "JetStream is unavailable"},
 		{"credentials refused", broker.ClientURL(), "JetStream refused the TLS or credential configuration"},
+		{"broker without TLS", strings.Replace(plaintext.ClientURL(), "nats://", "tls://", 1), "JetStream refused the TLS or credential configuration"},
 		// The certificate is for 127.0.0.1, not for this name.
 		{"certificate not trusted", strings.Replace(broker.ClientURL(), "127.0.0.1", "localhost", 1), "JetStream refused the TLS or credential configuration"},
 	} {
@@ -126,10 +128,13 @@ func idleControl(t *testing.T) *httptest.Server {
 	return control
 }
 
+// startBroker uses the certificate of control, or no TLS when control is nil.
 func startBroker(t *testing.T, control *httptest.Server, options natsserver.Options) *natsserver.Server {
 	t.Helper()
 	options.Host, options.Port, options.NoLog, options.NoSigs = "127.0.0.1", -1, true, true
-	options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: control.TLS.Certificates}
+	if control != nil {
+		options.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: control.TLS.Certificates}
+	}
 	broker, err := natsserver.NewServer(&options)
 	if err != nil {
 		t.Fatal(err)
