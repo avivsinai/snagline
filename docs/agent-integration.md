@@ -73,6 +73,11 @@ registry is halted), `unprocessable` (for example a stale registry binding), or
 `conflict`. `conflict` means that the authority already holds this case ID with
 other content, so another `open` cannot succeed.
 
+When control refuses a `retry`, the edge first asks the authority if it already
+holds the exact case, because the answer to an earlier send can be lost. The
+edge reports `case_rejected` only if the authority does not hold the case,
+`already_accepted` if it does, and `case_pending` if it cannot tell.
+
 ## The edge local API
 
 The edge serves HTTP over a Unix socket at a **per-edge, deployment-configured

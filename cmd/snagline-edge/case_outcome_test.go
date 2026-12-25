@@ -68,15 +68,69 @@ func TestDefinitelyRejectedCaseCanBeOpenedAgain(t *testing.T) {
 	}
 }
 
+// Control judges a resent envelope before it looks for an earlier commit, so
+// "gone" on a retry does not say if the first submission was accepted.
+func TestLateRetryRejectsOnlyACaseThatTheAuthorityDoesNotHold(t *testing.T) {
+	control := &fakeControl{status: http.StatusServiceUnavailable, code: "unavailable"}
+	handler := newCaseOutcomeHandler(t, control)
+	const open, retry = "/v1/cases", "/v1/cases/case-1/retry"
+
+	for index, step := range []struct {
+		path               string
+		status             int
+		code               string
+		readStatus         int
+		readCode, wantCode string
+	}{
+		{open, http.StatusServiceUnavailable, "unavailable", 0, "", "case_pending"},
+		{retry, http.StatusGone, "gone", http.StatusServiceUnavailable, "unavailable", "case_pending"},
+		{retry, http.StatusGone, "gone", http.StatusForbidden, "forbidden", "case_pending"},
+		{retry, http.StatusGone, "gone", http.StatusGone, "gone", "already_accepted"},
+		{open, http.StatusOK, "", 0, "", "already_pending"},
+		{retry, http.StatusGone, "gone", http.StatusNotFound, "not_found", "case_rejected"},
+		// The next resend has an unknown result, so the case waits again.
+		{retry, http.StatusServiceUnavailable, "unavailable", 0, "", "case_pending"},
+		{open, http.StatusOK, "", 0, "", "already_pending"},
+		{retry, http.StatusGone, "gone", http.StatusNotFound, "not_found", "case_rejected"},
+	} {
+		control.status, control.code = step.status, step.code
+		control.readStatus, control.readCode = step.readStatus, step.readCode
+		body := ""
+		if step.path == open {
+			body = openCaseBody("d")
+		}
+		if status, reply := serveCase(t, handler, http.MethodPost, step.path, body); reply.Code != step.wantCode {
+			t.Fatalf("step %d: %s = %d %q, want %q", index, step.path, status, reply.Code, step.wantCode)
+		}
+	}
+	for _, raw := range control.submitted {
+		if raw != control.submitted[0] {
+			t.Fatal("a retry did not resubmit the saved bytes")
+		}
+	}
+
+	control.status = http.StatusOK
+	if status, reply := serveCase(t, handler, http.MethodPost, open, openCaseBody("d")); status != http.StatusAccepted {
+		t.Fatalf("open after the confirmed rejection = %d %q, want 202", status, reply.Code)
+	}
+}
+
 // fakeControl answers case submissions with one fixed status and records the
-// exact bytes that it received.
+// exact bytes that it received. Reads of a committed case get their own status.
 type fakeControl struct {
-	status    int
-	code      string
-	submitted []string
+	status     int
+	code       string
+	readStatus int
+	readCode   string
+	submitted  []string
 }
 
 func (c *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		w.WriteHeader(c.readStatus)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": c.readCode})
+		return
+	}
 	raw, _ := io.ReadAll(r.Body)
 	c.submitted = append(c.submitted, string(raw))
 	w.WriteHeader(c.status)

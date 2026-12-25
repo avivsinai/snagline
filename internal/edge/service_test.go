@@ -344,6 +344,10 @@ func (f *fakeGateway) Submit(_ context.Context, _ WorkloadIdentity, raw []byte) 
 	return CommitReceipt{AuthorityID: "postgres-primary", Revision: 41, EnvelopeID: envelopeID(raw), Commitment: mustCommitment(raw)}, nil
 }
 
+func (f *fakeGateway) HasCase(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func testSigningKey(t *testing.T, label string) identity.Ed25519SigningKey {
 	t.Helper()
 	seed := sha256.Sum256([]byte(label))

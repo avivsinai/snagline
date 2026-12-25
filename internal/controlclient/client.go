@@ -33,6 +33,8 @@ const (
 
 var ErrRejected = errors.New("controlclient: control plane rejected request")
 
+var errNotFound = errors.New("controlclient: control plane does not hold the resource")
+
 // Config must contain a fully verified TLS 1.3 client configuration. Workload
 // is an assertion of the identity bound to that certificate and is checked
 // locally before submission; it is never sent to the server.
@@ -49,7 +51,7 @@ type Client struct {
 	workload edge.WorkloadIdentity
 }
 
-var _ edge.GatewayClient = (*Client)(nil)
+var _ edge.CaseGateway = (*Client)(nil)
 
 func New(config Config) (*Client, error) {
 	endpoint, err := url.Parse(config.Endpoint)
@@ -164,6 +166,22 @@ func (c *Client) ResolveCase(ctx context.Context, caseID, commitment string) (au
 	return authority.CaseRecord{TenantID: response.TenantID, CaseID: response.CaseID, EnvelopeID: response.EnvelopeID, Commitment: response.Commitment, Raw: append([]byte(nil), response.Raw...), Domain: response.Domain, IssuerEdgeID: response.IssuerEdgeID, IssuerEdgeGeneration: response.IssuerEdgeGeneration, RoutingEpoch: response.RoutingEpoch, RegistryRevision: response.RegistryRevision, RegistryHash: response.RegistryHash, ExpiresAt: response.ExpiresAt, AuthorityRevision: response.AuthorityRevision}, nil
 }
 
+// HasCase implements edge.CaseGateway. Control looks up the exact case before it
+// judges its age, so not_found means that it was never committed and gone means
+// that the committed case expired. Any other failure is no answer.
+func (c *Client) HasCase(ctx context.Context, caseID, commitment string) (bool, error) {
+	_, err := c.ResolveCase(ctx, caseID, commitment)
+	var rejected *edge.RejectedError
+	switch {
+	case err == nil, errors.As(err, &rejected) && rejected.Reason == "gone":
+		return true, nil
+	case errors.Is(err, errNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 // ResolveRegistry returns the exact immutable registry evidence required by
 // the edge verifier. Tenant remains an assertion local to the mTLS workload;
 // it is never carried in a caller-controlled header or request body.
@@ -188,6 +206,10 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, res
 		return errors.New("controlclient: invalid fixed request path")
 	}
 	endpoint := c.endpoint.ResolveReference(relative)
+	if endpoint.Path != relative.Path {
+		// A case ID such as ".." would address another route.
+		return errors.New("controlclient: invalid fixed request path")
+	}
 	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("controlclient: build request: %w", err)
@@ -211,6 +233,8 @@ func (c *Client) call(ctx context.Context, method, path string, body []byte, res
 			// Only these control codes judge the envelope itself. Any other reply
 			// leaves its fate unknown, so the caller must keep it for a retry.
 			return fmt.Errorf("%w: %w", err, &edge.RejectedError{Reason: failure.Code})
+		case "not_found":
+			return fmt.Errorf("%w: %w", err, errNotFound)
 		}
 		return err
 	}
