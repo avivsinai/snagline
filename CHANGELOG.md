@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A late `retry` no longer reports `case_rejected` for a case that the authority accepted when the first answer was lost. The edge asks the authority first, so a new `open` cannot sign a second case under the same ID.
 - `snagline-edge` starts without JetStream. It serves its local API, delivers by authority reconciliation every 30 seconds, and connects in the background. `/readyz` stays `not_ready` until live delivery works, and the log says if JetStream refused the TLS or credential configuration. Before, a broker outage stopped the edge at startup.
 - `scripts/release.sh` keeps the older version sections of `CHANGELOG.md` instead of deleting them on each release. The lost 0.1.4 section is restored.
+- A failed release run no longer uses up its version. The workflow creates the remote tag only after all tests and builds pass, and a rerun accepts a tag that is already on the release commit.
 - `claude plugin update` now delivers changes to the Snagline skill. Before, a fixed version in `.claude-plugin/plugin.json` made each later version look already installed.
 
 ### Changed
