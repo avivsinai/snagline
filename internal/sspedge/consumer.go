@@ -164,33 +164,27 @@ func (c *JournalConsumer) Handle(ctx context.Context, msg JournalMessage, now ti
 	return c.outcome(outcome)
 }
 func (c *JournalConsumer) apply(ctx context.Context, d JournalDelivery, now time.Time, reconciling bool) (ApplyOutcome, error) {
+	verdict, reason := VerdictAccepted, ""
 	p, err := c.verifier.Verify(ctx, d)
-	if err != nil {
-		var v *VerificationError
-		if errors.As(err, &v) && v.Permanent {
-			apply := c.db.ApplyVerified
-			if reconciling {
-				apply = c.db.applyReconciled
-			}
-			outcome, err := apply(ctx, d, VerdictRejected, v.Reason, nil, now)
-			if outcome == ApplyRejected {
-				// The store is encrypted, so an operator cannot see the rejection there.
-				log.Printf("snagline-edge: delivery %d is rejected and will not be shown: %s", d.DeliverySeq, v.Reason)
-			}
-			return outcome, err
-		}
+	var v *VerificationError
+	switch {
+	case errors.As(err, &v) && v.Permanent:
+		verdict, reason, p = VerdictRejected, v.Reason, nil
+	case err != nil:
 		return "", err
+	case !routeMatches(d.Subject, c.identity, p):
+		verdict, reason = VerdictRejected, "route_mismatch"
 	}
-	if !routeMatches(d.Subject, c.identity, p) {
-		if reconciling {
-			return c.db.applyReconciled(ctx, d, VerdictRejected, "route_mismatch", p, now)
-		}
-		return c.db.ApplyVerified(ctx, d, VerdictRejected, "route_mismatch", p, now)
-	}
+	apply := c.db.ApplyVerified
 	if reconciling {
-		return c.db.applyReconciled(ctx, d, VerdictAccepted, "", p, now)
+		apply = c.db.applyReconciled
 	}
-	return c.db.ApplyVerified(ctx, d, VerdictAccepted, "", p, now)
+	outcome, err := apply(ctx, d, verdict, reason, p, now)
+	if outcome == ApplyRejected {
+		// The store is encrypted, so an operator cannot see the rejection there.
+		log.Printf("snagline-edge: delivery %d is rejected and will not be shown: %s", d.DeliverySeq, reason)
+	}
+	return outcome, err
 }
 func (c *JournalConsumer) outcome(o ApplyOutcome) (ProcessOutcome, error) {
 	switch o {

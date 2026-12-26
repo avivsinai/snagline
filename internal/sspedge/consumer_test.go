@@ -1,8 +1,12 @@
 package sspedge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -407,4 +411,36 @@ func (r *fakeReconciler) FetchAfter(_ context.Context, id EdgeIdentity, after in
 	r.identity = id
 	r.after = after
 	return r.batch, r.err
+}
+
+func TestRouteMismatchRejectionIsLogged(t *testing.T) {
+	db := newTestDB(t)
+	id := testIdentity()
+	now := time.Now().UTC()
+	c, _ := NewJournalConsumer(db, verifyFunc(func(context.Context, JournalDelivery) (*VerifiedProjection, error) {
+		return caseProjection(now, id, "domain/a.*", "case-mismatch"), nil
+	}), id, nil)
+	// A different subject passes verification but not the route check, so the
+	// delivery is rejected with route_mismatch.
+	msg := fakeCarrier(id, 1, "case-bytes", "snagline.ssp.v1.wrong.subject")
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	got, err := c.Process(context.Background(), msg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ProcessRejected {
+		t.Fatalf("outcome=%q, want rejected", got)
+	}
+	// The same delivery again is a duplicate and is not logged again.
+	if got, err := c.Process(context.Background(), msg, now); err != nil || got != ProcessDuplicate {
+		t.Fatalf("second delivery: outcome=%q err=%v, want duplicate", got, err)
+	}
+	if n := strings.Count(buf.String(), "route_mismatch"); n != 1 {
+		t.Errorf("route_mismatch is logged %d times, want 1; log output: %q", n, buf.String())
+	}
+	if strings.Contains(buf.String(), "case-bytes") || strings.Contains(buf.String(), msg.subject) {
+		t.Errorf("log leaks delivery bytes or the subject: %q", buf.String())
+	}
 }

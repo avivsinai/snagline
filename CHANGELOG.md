@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 ### Fixed
 - An expired case no longer blocks `snagline-edge` when the signing key of its edge expired too. Control now answers 410 (`gone`) and not 422, and the edge records the delivery as `case_expired`. Before, the edge stopped at that delivery until the registry expired.
+- `snagline-edge` logs a delivery that it rejects with `route_mismatch`, like every other rejection. Before, the operator could not see it.
 
 ## [0.2.0] - 2026-12-26
 ### Fixed
