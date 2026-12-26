@@ -227,6 +227,29 @@ func mutateBodyMember(t *testing.T, raw []byte, member string, value json.RawMes
 	return mutated
 }
 
+func TestResolveCaseReportsAnExpiredCaseWhoseEdgeKeyAlsoExpired(t *testing.T) {
+	fixture := newControlFixture(t)
+	// The registry is valid for one hour; its edge key ends after 40 minutes.
+	fixture.expireEdgeKeyAt(t, controlNow.Add(40*time.Minute))
+	raw := fixture.caseRawAt(t, "case-1", "case-envelope-1", controlNow, controlNow, controlNow.Add(30*time.Minute))
+	commitment, err := ssp.EnvelopeCommitment(raw, controlNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.authority.facts = []authority.ProjectionFact{{
+		AuthorityRevision: 1, Kind: "case", CaseID: "case-1",
+		EnvelopeID: "case-envelope-1", Commitment: commitment, Raw: raw,
+	}}
+	fixture.service.clock = func() time.Time { return controlNow.Add(45 * time.Minute) }
+
+	_, err = fixture.service.ResolveCase(context.Background(), WorkloadIdentity{
+		PrincipalID: "edge-principal", EdgeID: "edge-1", EdgeGeneration: 1,
+	}, "case-1", commitment)
+	if !errors.Is(err, ErrExpiredInput) {
+		t.Fatalf("ResolveCase error = %v, want ErrExpiredInput", err)
+	}
+}
+
 func TestResolveCaseAuthorizesItsRegisteredDispatcherAndTargetEdge(t *testing.T) {
 	fixture := newControlFixture(t)
 	raw := fixture.caseRaw(t, "case-1", "case-envelope-1")
@@ -359,6 +382,32 @@ func (f controlFixture) registryRaw(t *testing.T, revision int64, envelopeID, pr
 	return sign(t, envelope, f.rootKey)
 }
 
+// expireEdgeKeyAt replaces the bound registry with one whose edge key ends earlier.
+func (f controlFixture) expireEdgeKeyAt(t *testing.T, expiresAt time.Time) {
+	t.Helper()
+	var envelope ssp.Envelope
+	if err := json.Unmarshal(f.authority.registry.Raw, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(envelope.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range body["keys"].([]any) {
+		if key := key.(map[string]any); key["key_id"] == "edge-key" {
+			key["expires_at"] = expiresAt.Format(time.RFC3339)
+		}
+	}
+	envelope.Signature = ""
+	envelope.Body, _ = json.Marshal(body)
+	raw := sign(t, envelope, f.rootKey)
+	commitment, err := ssp.EnvelopeCommitment(raw, controlNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.authority.registry.Raw, f.authority.registry.Commitment = raw, commitment
+}
+
 func (f controlFixture) caseRaw(t *testing.T, caseID, envelopeID string) []byte {
 	t.Helper()
 	return f.caseRawAt(t, caseID, envelopeID, controlNow, controlNow, controlNow.Add(time.Hour))
@@ -456,8 +505,12 @@ func (f *fakeAuthority) ResolveCase(_ context.Context, tenantID, caseID, commitm
 			if err := json.Unmarshal(envelope.Body, &body); err != nil {
 				return authority.CaseRecord{}, err
 			}
+			expiresAt, err := ssp.ParseTimestamp(envelope.ExpiresAt)
+			if err != nil {
+				return authority.CaseRecord{}, err
+			}
 			return authority.CaseRecord{
-				TenantID: tenantID, CaseID: caseID, EnvelopeID: fact.EnvelopeID,
+				TenantID: tenantID, CaseID: caseID, EnvelopeID: fact.EnvelopeID, ExpiresAt: expiresAt,
 				Commitment: commitment, Raw: append([]byte(nil), fact.Raw...),
 				Domain: body.Domain, IssuerEdgeID: body.IssuerEdgeID,
 				IssuerEdgeGeneration: body.IssuerEdgeGeneration,
