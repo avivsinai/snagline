@@ -288,6 +288,11 @@ func (s *Service) findCommittedCase(ctx context.Context, caseID, commitment stri
 		caseHeader.RoutingEpoch != header.RoutingEpoch {
 		return committedCase{}, ErrInvalidCaseBinding
 	}
+	// The edge key can expire together with the case. Report the expired case,
+	// which the caller records as final, and not the unusable key.
+	if !s.now().Before(fact.ExpiresAt) {
+		return committedCase{}, ErrExpiredInput
+	}
 	key, verified, err := verifyRegisteredEnvelope(fact.Raw, caseHeader, snapshot, registry.UsageEdge, s.now())
 	if errors.Is(err, ssp.ErrExpiredEnvelope) {
 		return committedCase{}, ErrExpiredInput
