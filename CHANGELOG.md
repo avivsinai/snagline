@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-26
 ### Fixed
 - `snagline-case` now prints one JSON line with a fixed code for each failure. Before, it exited 1 with no output. When control is unavailable, `open` and `retry` report `case_pending` with the case ID and the retry command, and exit with code 3.
 - A case that control definitely rejects no longer blocks its case ID: a new `open` replaces it. Before, each later `open` failed.
