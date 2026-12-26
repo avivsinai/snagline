@@ -182,6 +182,10 @@ func (c *JournalConsumer) apply(ctx context.Context, d JournalDelivery, now time
 		return "", err
 	}
 	if !routeMatches(d.Subject, c.identity, p) {
+		// The store is encrypted, so an operator cannot see the rejection there.
+		// The subject is a routing token chain, not user data, and the delivery
+		// bytes never enter the log.
+		log.Printf("snagline-edge: delivery %d is rejected and will not be shown: route_mismatch", d.DeliverySeq)
 		if reconciling {
 			return c.db.applyReconciled(ctx, d, VerdictRejected, "route_mismatch", p, now)
 		}
