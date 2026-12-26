@@ -191,7 +191,9 @@ password or DSN.
    first. Restore SQLite only to an empty `0700` directory owned by the exact
    service UID, never over a live file. Edges can start without
    JetStream: PostgreSQL reconciliation must rebuild the complete accepted
-   delivery range for the retained edge generation.
+   delivery range for the retained edge generation. Deliveries of cases that
+   expired since the backup are recorded as rejected, and the edge logs
+   `case_expired` for each.
 5. Before reconnecting production carriers, verify immutable authority facts:
    registry heads resolve to the recorded commitments; every accepted case and
    advice has its stored exact bytes/commitment; at most one advice exists per
@@ -234,7 +236,10 @@ new key.
    Do not edit or copy a live SQLite file.
 5. **NATS credential:** provision a new scoped credential, overlap only long
    enough to verify TLS connection and bounded delivery, then revoke the old
-   credential. PostgreSQL remains authoritative throughout an outage.
+   credential. When the broker refuses the old credential, an edge reads its
+   credential file again and connects, but `snagline-delivery` exits with
+   status 1: run it under a supervisor that restarts it. PostgreSQL remains
+   authoritative throughout an outage.
 6. **Buzz identity:** create a distinct replacement Nostr key and have the
    declared human operator issue a new file-backed NIP-OA auth tag. Update the
    official open-channel projector/ACP allowlists and the external dispatcher

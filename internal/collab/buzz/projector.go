@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,9 @@ import (
 )
 
 const (
-	stockBuzzMessageKind = 9
-	defaultMaxAttempts   = 20
+	stockBuzzMessageKind  = 9
+	defaultMaxAttempts    = 20
+	absentFailureInterval = 3 * time.Minute
 )
 
 // FactSource is the projector's read-only PostgreSQL-authority view of
@@ -156,9 +158,15 @@ func (p *Projector) Project(ctx context.Context, limit int) (ProjectResult, erro
 		published, err := p.projectRecord(ctx, &state, record)
 		result.Processed++
 		if err != nil {
+			if errors.Is(err, errPublishAbsent) {
+				state.recordAbsentFailure(record.Sequence, p.clock().UTC(), p.maxAttempts)
+			}
 			state.recalculateLag()
 			if saveErr := p.store.Save(ctx, state); saveErr != nil {
 				return ProjectResult{Processed: result.Processed, Published: result.Published, Lag: state.Lag}, saveErr
+			}
+			if state.Records[record.Sequence].Status == StatusPoison {
+				log.Printf("snagline-buzz-projector: ERROR: parked record %d (envelope %q); it is not posted to Buzz", record.Sequence, record.EnvelopeID)
 			}
 			return ProjectResult{Processed: result.Processed, Published: result.Published, Lag: state.Lag}, err
 		}
@@ -181,7 +189,7 @@ func (p *Projector) projectRecord(ctx context.Context, state *State, record Comm
 		state.Records[record.Sequence] = entry
 	}
 	// A record becomes a durable parked projection after exhausting its retry
-	// budget, which a relay outage does not use. The next run advances past
+	// budget, which a full relay outage does not use. The next run advances past
 	// that disposable projection while retaining its exact evidence and error
 	// for operators. PostgreSQL facts and edge delivery are unaffected.
 	if entry.Status == StatusPoison {
@@ -260,8 +268,10 @@ func (p *Projector) supersedeExpiredAbsent(ctx context.Context, state *State, re
 		Wire: append([]byte(nil), prepared.Wire...), Status: StatusPrepared,
 		// The publish horizon is shorter than the retry budget: a refused
 		// record that restarted its count here would never be parked.
-		Attempts:   current.Attempts,
-		Superseded: history,
+		Attempts:          current.Attempts,
+		AbsentFailures:    current.AbsentFailures,
+		LastAbsentFailure: current.LastAbsentFailure,
+		Superseded:        history,
 	}
 	state.Records[record.Sequence] = replacement
 	if card.Family == ssp.FamilyCase {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -167,10 +168,16 @@ func (c *JournalConsumer) apply(ctx context.Context, d JournalDelivery, now time
 	if err != nil {
 		var v *VerificationError
 		if errors.As(err, &v) && v.Permanent {
+			apply := c.db.ApplyVerified
 			if reconciling {
-				return c.db.applyReconciled(ctx, d, VerdictRejected, v.Reason, nil, now)
+				apply = c.db.applyReconciled
 			}
-			return c.db.ApplyVerified(ctx, d, VerdictRejected, v.Reason, nil, now)
+			outcome, err := apply(ctx, d, VerdictRejected, v.Reason, nil, now)
+			if outcome == ApplyRejected {
+				// The store is encrypted, so an operator cannot see the rejection there.
+				log.Printf("snagline-edge: delivery %d is rejected and will not be shown: %s", d.DeliverySeq, v.Reason)
+			}
+			return outcome, err
 		}
 		return "", err
 	}

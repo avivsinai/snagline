@@ -170,7 +170,7 @@ func runEdge(ctx context.Context, config edgeRuntimeConfig) error {
 			_ = nc.Close()
 			return nil, err
 		}
-		live.Store(nc)
+		_ = live.Swap(nc).Close()
 		return pull, nil
 	}
 	tracker := runtimeops.NewTracker()
@@ -206,13 +206,19 @@ func newEdgePullConsumer(ctx context.Context, conn *nats.Conn, db *sspedge.DB, v
 
 // runEdgeDelivery delivers by authority reconciliation until connect succeeds,
 // then hands over to the live loop, which reconciles too. One goroutine does
-// both, so that they never apply deliveries at the same time.
+// both, so that they never apply deliveries at the same time. The live loop
+// returns when the NATS client closed the connection, which it does after two
+// equal authorization errors; the next connect reads the credential file again.
 func runEdgeDelivery(ctx context.Context, connect func(context.Context) (*sspedge.JetStreamPullConsumer, error), reconcile func(context.Context) error) {
 	for {
 		pull, err := connect(ctx)
 		if err == nil {
 			runEdgeConsumer(ctx, pull, reconcile)
-			return
+			if ctx.Err() != nil {
+				return
+			}
+			log.Print("snagline-edge: JetStream closed the connection; connecting again")
+			continue
 		}
 		if ctx.Err() != nil {
 			return
@@ -230,7 +236,7 @@ func runEdgeDelivery(ctx context.Context, connect func(context.Context) (*sspedg
 // edgeConnectFailure separates a configuration that an operator must fix from
 // an outage that ends by itself, without logging broker details.
 func edgeConnectFailure(err error) string {
-	for _, refusal := range []error{nats.ErrTLS, nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired} {
+	for _, refusal := range []error{nats.ErrTLS, nats.ErrSecureConnWanted, nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired} {
 		if errors.Is(err, refusal) {
 			return "JetStream refused the TLS or credential configuration"
 		}
@@ -392,6 +398,9 @@ func runEdgeConsumer(ctx context.Context, pull *sspedge.JetStreamPullConsumer, p
 			continue
 		}
 		if _, err := pull.HandleNext(ctx, time.Now().UTC()); err != nil && !errors.Is(err, sspedge.ErrNoJournalMessage) && !errors.Is(err, context.Canceled) {
+			if errors.Is(err, nats.ErrConnectionClosed) {
+				return
+			}
 			// The consumer either NAKs the delivery or enters reconciliation
 			// before this point. Keep retrying without logging broker details.
 			log.Print("snagline-edge: journal delivery retrying")

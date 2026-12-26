@@ -610,6 +610,44 @@ func TestProjectorParksRefusedEventAndPublishesLaterCases(t *testing.T) {
 	}
 }
 
+func TestProjectorParksEventThatAlwaysFailsAndPublishesLaterCases(t *testing.T) {
+	state := projectThroughStockRelay(t, 3*time.Hour, func(_ time.Duration, path string, body []byte) (int, string) {
+		if path == "/events" && bytes.Contains(body, []byte("case-1")) {
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		}
+		return 0, ""
+	})
+	for sequence, want := range map[uint64]DeliveryStatus{1: StatusPoison, 2: StatusPublished, 3: StatusPublished} {
+		if got := state.Records[sequence].Status; got != want {
+			t.Errorf("case %d = %q, want %q", sequence, got, want)
+		}
+	}
+}
+
+func TestProjectorPublishesEveryCaseAfterPartialThenFullRelayOutage(t *testing.T) {
+	failedAfterRecovery := false
+	state := projectThroughStockRelay(t, 90*time.Minute, func(elapsed time.Duration, path string, _ []byte) (int, string) {
+		switch {
+		case elapsed < 20*time.Minute && path == "/events":
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		case elapsed >= 20*time.Minute && elapsed < 85*time.Minute:
+			return http.StatusServiceUnavailable, `{"error":"unavailable"}`
+		case elapsed >= 85*time.Minute && path == "/events" && !failedAfterRecovery:
+			failedAfterRecovery = true
+			return http.StatusInternalServerError, `{"error":"internal"}`
+		}
+		return 0, ""
+	})
+	if !failedAfterRecovery {
+		t.Fatal("no post failed after the relay recovered")
+	}
+	for sequence := uint64(1); sequence <= 3; sequence++ {
+		if got := state.Records[sequence].Status; got != StatusPublished {
+			t.Errorf("case %d after the relay recovered = %q, want %q", sequence, got, StatusPublished)
+		}
+	}
+}
+
 // projectThroughStockRelay runs the projector and the stock relay client over
 // three cases on a simulated clock, with the poll and backoff intervals of the
 // example configuration. fault answers a request when its status is not zero;

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
+	"github.com/avivsinai/snagline/internal/edge"
 	"github.com/avivsinai/snagline/internal/identity"
 	"github.com/avivsinai/snagline/internal/registry"
 	"github.com/avivsinai/snagline/internal/ssp"
@@ -301,10 +302,7 @@ func (v *AuthorityVerifier) verifyCaseDelivery(
 	}
 	record, err := v.authority.ResolveCase(ctx, envelope.CaseID, commitment)
 	if err != nil {
-		if errors.Is(err, authority.ErrCaseNotFound) {
-			return nil, Permanent("case_not_found", err)
-		}
-		return nil, Transient(fmt.Errorf("sspedge: resolve authority case: %w", err))
+		return nil, caseReadError(err)
 	}
 	expiresAt, err := ssp.ParseTimestamp(envelope.ExpiresAt)
 	if err != nil {
@@ -328,6 +326,19 @@ func (v *AuthorityVerifier) verifyCaseDelivery(
 			RegistryHash: envelope.RegistryHash, ExpiresAt: expiresAt,
 		},
 	}, nil
+}
+
+// caseReadError classifies a failed exact case read. Control answers "gone"
+// for a committed case that has expired, and no retry can change that.
+func caseReadError(err error) error {
+	if errors.Is(err, authority.ErrCaseNotFound) {
+		return Permanent("case_not_found", err)
+	}
+	var rejected *edge.RejectedError
+	if errors.As(err, &rejected) && rejected.Reason == "gone" {
+		return Permanent("case_expired", err)
+	}
+	return Transient(fmt.Errorf("sspedge: resolve authority case: %w", err))
 }
 
 func validateAuthorityCaseRecord(
@@ -375,10 +386,7 @@ func (v *AuthorityVerifier) verifyAdviceDelivery(
 	}
 	record, err := v.authority.ResolveCase(ctx, envelope.CaseID, body.CaseCommitment)
 	if err != nil {
-		if errors.Is(err, authority.ErrCaseNotFound) {
-			return nil, Permanent("case_not_found", err)
-		}
-		return nil, Transient(fmt.Errorf("sspedge: resolve advice case: %w", err))
+		return nil, caseReadError(err)
 	}
 	caseEnvelope, caseBody, err := v.verifyCommittedCase(record, registryRecord)
 	if err != nil {

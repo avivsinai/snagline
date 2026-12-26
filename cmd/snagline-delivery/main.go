@@ -156,6 +156,9 @@ func run(ctx context.Context, config runtimeConfig) error {
 	defer ops.Close()
 	tracker.MarkInitialized()
 	return runLoop(ctx, config.PollInterval, func(ctx context.Context) error {
+		if nc.IsClosed() {
+			return nats.ErrConnectionClosed
+		}
 		err := runOnceWithTimeout(ctx, config.Lease, worker.RunOnce)
 		if err != nil {
 			tracker.RecordError()
@@ -245,6 +248,13 @@ func runLoop(ctx context.Context, pollInterval time.Duration, runOnce func(conte
 		if err := runOnce(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
+			}
+			// The NATS client closes the connection for good after two equal
+			// authorization errors. Each further run would only use up the
+			// attempts of the waiting rows.
+			if errors.Is(err, nats.ErrConnectionClosed) {
+				log.Print("snagline-delivery: JetStream closed the connection; check the NATS credential")
+				return errors.New("JetStream delivery is unavailable")
 			}
 			// Worker errors are either released delivery attempts or unavailable
 			// dependencies. The next bounded poll is the retry path; do not log

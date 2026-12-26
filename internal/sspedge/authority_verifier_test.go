@@ -4,16 +4,22 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/snagline/internal/authority"
+	"github.com/avivsinai/snagline/internal/controlclient"
+	"github.com/avivsinai/snagline/internal/edge"
 	"github.com/avivsinai/snagline/internal/identity"
 	"github.com/avivsinai/snagline/internal/registry"
 	"github.com/avivsinai/snagline/internal/ssp"
@@ -213,6 +219,81 @@ func TestReconcileUsesThePageAndOneRegistryForEveryDelivery(t *testing.T) {
 	if source.deliveryCalls != 1 || source.registryCalls != 1 || source.caseCalls != 2 {
 		t.Fatalf("authority calls delivery=%d registry=%d case=%d, want 1, 1 and 2", source.deliveryCalls, source.registryCalls, source.caseCalls)
 	}
+}
+
+func TestReconcileRecordsAnExpiredCaseAndContinues(t *testing.T) {
+	fixture := newAuthorityVerifierFixture(t)
+	source := &pageAuthority{verifierAuthority: fixture.authority, deliveries: []authority.EdgeDelivery{fixture.authority.delivery}}
+	fixture.setAuthorityAdvice(t, fixture.signAdvice(t, fixture.caseRecord.Commitment, fixture.adviceSigning))
+	source.deliveries = append(source.deliveries, fixture.authority.delivery)
+	source.add(t, fixture, 3, fixture.emittedAt)
+
+	control := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"code":"gone"}`))
+	}))
+	defer control.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(control.Certificate())
+	client, err := controlclient.New(controlclient.Config{
+		Endpoint: control.URL,
+		TLS:      &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: control.TLS.Certificates},
+		Workload: edge.WorkloadIdentity{PrincipalID: "edge-principal", EdgeID: fixture.edgeID, EdgeGeneration: fixture.generation},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, key := privateStorePaths(t)
+	db, err := Open(context.Background(), OpenOptions{Path: filepath.Join(dir, "edge.db"), KeyFilePath: key, Tenant: fixture.tenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	id := EdgeIdentity{TenantID: fixture.tenant, EdgeID: fixture.edgeID, Generation: fixture.generation}
+	if err := db.RequireReconciliation(context.Background(), id, 0, "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	reconciler, err := NewAuthorityReconciler(source, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := NewAuthorityVerifier(AuthorityVerifierConfig{
+		Tenant:        fixture.tenant,
+		Authority:     expiredCaseAuthority{pageAuthority: source, client: client, expired: fixture.caseRecord.CaseID},
+		RegistryTrust: fixture.trust,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := NewJournalConsumer(db, verifier, id, reconciler)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := consumer.Reconcile(context.Background(), time.Now())
+	if err != nil || result.Applied != 3 || !result.Resumed {
+		t.Fatalf("reconcile past an expired case and its advice = %+v, %v", result, err)
+	}
+	if rejected := count(t, db, "ssp_edge_deliveries WHERE verdict='rejected' AND reason='case_expired'"); rejected != 2 {
+		t.Fatalf("deliveries recorded as case_expired = %d, want the case and its advice", rejected)
+	}
+	if accepted := count(t, db, "ssp_edge_cases"); accepted != 1 {
+		t.Fatalf("accepted cases = %d, want the live one", accepted)
+	}
+}
+
+// expiredCaseAuthority reads one case through the real control client.
+type expiredCaseAuthority struct {
+	*pageAuthority
+	client  *controlclient.Client
+	expired string
+}
+
+func (a expiredCaseAuthority) ResolveCase(ctx context.Context, caseID, commitment string) (authority.CaseRecord, error) {
+	if caseID == a.expired {
+		return a.client.ResolveCase(ctx, caseID, commitment)
+	}
+	return a.pageAuthority.ResolveCase(ctx, caseID, commitment)
 }
 
 // pageAuthority serves several committed cases from the fixture's registry.

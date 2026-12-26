@@ -166,9 +166,9 @@ func TestRunEdgeConsumerWaitsBetweenFailedFetches(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	carrier := &closedCarrier{}
+	carrier := &failingCarrier{err: nats.ErrNoResponders}
 	pull, err := sspedge.NewJetStreamPullConsumer(ctx, sspedge.JetStreamPullConfig{
-		JetStream: closedCarrierJetStream{consumer: carrier},
+		JetStream: failingCarrierJetStream{consumer: carrier},
 		Request:   deliverystream.ConsumerRequest{Durable: "edge-a", Destination: deliverystream.DestinationEdge, TenantID: id.TenantID, EdgeID: id.EdgeID, EdgeGeneration: uint64(id.Generation)},
 		Handler:   handler,
 	})
@@ -197,7 +197,8 @@ func TestEdgeReconcilesWhileJetStreamIsDownThenGoesLive(t *testing.T) {
 		connect := func(context.Context) (*sspedge.JetStreamPullConsumer, error) {
 			if len(events) == 4 {
 				events = append(events, "live")
-				return nil, nil // a nil consumer ends the live loop at once
+				cancel()
+				return nil, nil
 			}
 			events = append(events, "refused")
 			return nil, nats.ErrNoServers
@@ -212,29 +213,67 @@ func TestEdgeReconcilesWhileJetStreamIsDownThenGoesLive(t *testing.T) {
 	})
 }
 
-type closedCarrierJetStream struct {
+func TestEdgeConnectsAgainAfterNATSClosesTheConnection(t *testing.T) {
+	id := sspedge.EdgeIdentity{TenantID: "tenant-a", EdgeID: "edge-a", Generation: 1}
+	handler, err := sspedge.NewJournalConsumer(openEdgeRuntimeTestDB(t), edgeRuntimeVerifyFunc(nil), id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	carrier := &failingCarrier{err: nats.ErrConnectionClosed}
+	pull, err := sspedge.NewJetStreamPullConsumer(ctx, sspedge.JetStreamPullConfig{
+		JetStream: failingCarrierJetStream{consumer: carrier},
+		Request:   deliverystream.ConsumerRequest{Durable: "edge-a", Destination: deliverystream.DestinationEdge, TenantID: id.TenantID, EdgeID: id.EdgeID, EdgeGeneration: uint64(id.Generation)},
+		Handler:   handler,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		carrier.onFetch = func() {
+			if carrier.fetches == 3 {
+				cancel()
+			}
+		}
+		connects := 0
+		connect := func(context.Context) (*sspedge.JetStreamPullConsumer, error) {
+			if connects++; connects == 2 {
+				cancel()
+			}
+			return pull, nil
+		}
+		runEdgeDelivery(ctx, connect, func(context.Context) error { return nil })
+		if connects != 2 {
+			t.Fatalf("connected %d time(s) and fetched %d times from a closed connection, want a second connection", connects, carrier.fetches)
+		}
+	})
+}
+
+type failingCarrierJetStream struct {
 	jetstream.JetStream
 	consumer jetstream.Consumer
 }
 
-func (js closedCarrierJetStream) CreateOrUpdateConsumer(context.Context, string, jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (js failingCarrierJetStream) CreateOrUpdateConsumer(context.Context, string, jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	return js.consumer, nil
 }
 
-func (js closedCarrierJetStream) Consumer(context.Context, string, string) (jetstream.Consumer, error) {
+func (js failingCarrierJetStream) Consumer(context.Context, string, string) (jetstream.Consumer, error) {
 	return js.consumer, nil
 }
 
-type closedCarrier struct {
+type failingCarrier struct {
 	jetstream.Consumer
+	err     error
 	fetches int
 	onFetch func()
 }
 
-func (c *closedCarrier) Fetch(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
+func (c *failingCarrier) Fetch(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
 	c.fetches++
 	c.onFetch()
-	return nil, nats.ErrConnectionClosed
+	return nil, c.err
 }
 
 type edgeRuntimeVerifyFunc func(context.Context, sspedge.JournalDelivery) (*sspedge.VerifiedProjection, error)
